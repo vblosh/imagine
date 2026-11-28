@@ -535,8 +535,15 @@ export function createMapPopupElement(items, initialItemId) {
     }
 
     let placePhotoBtnHtml = '';
+    const moveIds = state.mapMoveIds;
     const unmappedSelected = getSelectedUnmappedMedia();
-    if (unmappedSelected.length > 0 && latNum !== null && lonNum !== null) {
+    if (moveIds && !moveIds.includes(item.id) && hasValidGps(item)) {
+      placePhotoBtnHtml = `
+        <button type="button" class="btn btn-xs btn-primary place-here-btn" id="popMoveHereBtn" style="width: 100%; margin-top: 6px;">
+          ${escapeHtml(t('map_place_here'))}
+        </button>
+      `;
+    } else if (unmappedSelected.length > 0 && latNum !== null && lonNum !== null) {
       let label = t('place_n_photos_here', { count: unmappedSelected.length });
       if (unmappedSelected.length === 1) {
         const firstItem = unmappedSelected[0];
@@ -577,7 +584,16 @@ export function createMapPopupElement(items, initialItemId) {
       moveGroupBtn.onclick = (e) => startMapMove(e, items.map(photo => photo.id));
     }
 
-    const placeBtn = body.querySelector('#popPlaceHereBtn') || body.querySelector('.place-here-btn');
+    const moveHereBtn = body.querySelector('#popMoveHereBtn');
+    if (moveHereBtn) {
+      moveHereBtn.onclick = async (e) => {
+        e.stopPropagation();
+        if (state.mapMoveIds !== moveIds) return;
+        await applyGeotagBatch(moveIds, latNum, lonNum, null);
+      };
+    }
+
+    const placeBtn = body.querySelector('#popPlaceHereBtn');
     if (placeBtn) {
       placeBtn.onclick = async (e) => {
         e.stopPropagation();
@@ -951,6 +967,7 @@ export function cancelMapMove() {
   state.mapMoveIds = null;
   updateMapMovePrompt();
   state.searchMarker?.closePopup();
+  updateOpenMapPopup();
 }
 
 function updateMapMovePrompt() {

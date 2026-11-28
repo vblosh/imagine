@@ -356,6 +356,7 @@ export default {
     map_move_prompt_many: '点击地图以移动 {count} 张照片。',
     map_move_saving: '正在保存位置…',
     map_move_here: '移到此处',
+    map_place_here: '放在这里',
     toast_geotag_incomplete: '无法更新 {count} 张照片的位置。',
 
     // Timeline

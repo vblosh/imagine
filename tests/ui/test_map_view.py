@@ -5,7 +5,7 @@ Deterministic UI tests for Map View, Photo Pins, Leaflet Popups, Inspector Mini-
 import re
 import json
 import urllib.request
-from pytest import approx
+from pytest import approx, mark
 from playwright.sync_api import Page, expect
 
 
@@ -172,6 +172,39 @@ def test_map_move_entire_cluster_to_search_result(server, page: Page):
         exif = page.request.get(f"{server['url']}/api/media/{photo_id}").json()["exif"]
         assert exif["latitude"] == approx(51.5)
         assert exif["longitude"] == approx(-0.12)
+        assert exif["altitude"] == approx(original["altitude"])
+
+
+@mark.parametrize("move_all", [False, True], ids=["one-photo", "whole-cluster"])
+def test_map_move_to_another_photo(server, page: Page, move_all):
+    mountain_id = next(item["id"] for item in server["env"]["items"] if item["file_name"] == "mountain.bmp")
+    destination = {"latitude": 46.50123456, "longitude": 11.35678912, "altitude": 1200}
+    assert page.request.post(f"{server['url']}/api/media/{mountain_id}/gps", data=destination).ok
+    photos, _ = open_movable_cluster(server, page)
+    popup = page.locator(".map-popup-card:visible")
+    active_name = popup.locator(".map-popup-title").inner_text()
+    move_button = "Move all 2" if move_all else "Move"
+    moved_ids = {photo_id for name, (photo_id, _) in photos.items() if move_all or name == active_name}
+    popup.get_by_role("button", name=move_button, exact=True).click()
+
+    page.evaluate("window.imagineUI.state.mapInstance.panTo([46.50123456, 11.35678912], { animate: false })")
+    page.locator(".photo-pin-inner", has=page.locator("img[alt='mountain.bmp']")).click()
+    destination_popup = popup.filter(has=page.locator(".map-popup-title", has_text="mountain.bmp"))
+    place_here = destination_popup.get_by_role("button", name="Place here", exact=True)
+    expect(place_here).to_be_visible()
+
+    with page.expect_response("**/api/media/batch-gps") as result:
+        place_here.click()
+    assert result.value.ok
+    assert set(result.value.request.post_data_json["ids"]) == moved_ids
+    expect(page.locator("#mapMovePrompt")).to_be_hidden()
+    expect(place_here).to_have_count(0)
+
+    for photo_id, original in [*photos.values(), (mountain_id, destination)]:
+        exif = page.request.get(f"{server['url']}/api/media/{photo_id}").json()["exif"]
+        expected = destination if photo_id in moved_ids else original
+        assert exif["latitude"] == approx(expected["latitude"], rel=0, abs=1e-8)
+        assert exif["longitude"] == approx(expected["longitude"], rel=0, abs=1e-8)
         assert exif["altitude"] == approx(original["altitude"])
 
 
