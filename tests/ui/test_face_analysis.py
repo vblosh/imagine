@@ -321,6 +321,40 @@ def _open_existing_grid(page):
     expect(page.locator("#faceGridIncludeDismissed")).to_be_enabled()
 
 
+def test_inspector_face_name_can_be_created_and_reassigned(server, page: Page):
+    media_id, alice_id, face_id = _seed_review_face(server)
+    page.goto(server["url"])
+    photo = page.locator(f'.photo-card[data-id="{media_id}"]')
+    photo.click()
+
+    card = page.locator(f'#inspectorFaceList .face-card[data-face-id="{face_id}"]')
+    title = card.locator("[data-face-name]")
+    expect(title).to_have_text("Name this face")
+    title.press("Enter")
+    name = card.get_by_role("textbox", name="Name this face")
+    expect(name).to_be_focused()
+    name.fill("New Inspector Person")
+    name.press("Enter")
+    expect(title).to_have_text("New Inspector Person")
+    expect(title).to_have_attribute("aria-expanded", "false")
+
+    title.click()
+    person = card.get_by_role("combobox", name="Choose a person")
+    person.select_option(str(alice_id))
+    card.get_by_role("button", name="Cancel").click()
+    expect(title).to_have_text("New Inspector Person")
+    expect(title).to_be_focused()
+
+    title.click()
+    person.select_option(str(alice_id))
+    card.get_by_role("button", name="Save name").click()
+    expect(title).to_have_text("Alice")
+
+    page.reload()
+    photo.click()
+    expect(title).to_have_text("Alice")
+
+
 def test_inspector_faces_last_and_clear_identity_with_visible_conflict(server, page: Page):
     api = FaceApi(page)
     page.add_init_script("localStorage.setItem('imagine_api_token', 'face-inspector-test-token')")
