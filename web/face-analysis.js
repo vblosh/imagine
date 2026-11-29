@@ -524,24 +524,24 @@ function safeCropUrl(face) {
 function faceCardMarkup(face) {
   const id = Number(face.id);
   if (!Number.isInteger(id) || id <= 0) return '';
-  const currentName = face.person_name || t('face_name_person');
+  const currentName = face.person_name || t('face_unnamed');
   const image = `<img class="face-card-crop" src="${escapeHtml(safeCropUrl(face))}" alt="${escapeHtml(t('face_crop_alt', { name: currentName }))}" loading="lazy">`;
   const mediaLabel = t('face_open_photo', { id: Number(face.media_id) || '' });
   const suggestion = !face.dismissed && Array.isArray(face.suggestions) ? face.suggestions[0] : null;
   const removeLabel = face.person_tag_id != null ? t('face_clear_identity') : t('face_dismiss');
   const disabled = busyFaces.has(String(id)) ? ' disabled' : '';
-  const removeButton = !face.dismissed
+  const removeButton = !face.dismissed || face.person_tag_id != null
     ? `<button type="button" class="face-card-remove" data-face-remove title="${escapeHtml(removeLabel)}" aria-label="${escapeHtml(removeLabel)}"${disabled}>×</button>`
     : '';
-  const title = face.dismissed
-    ? `<div class="face-card-title">${escapeHtml(face.person_name || t('face_unnamed'))}</div>`
-    : `<button type="button" class="face-card-title face-card-name" data-face-name aria-expanded="false"${disabled}>${escapeHtml(currentName)}</button>`;
+  const title = face.person_tag_id == null
+    ? `<button type="button" class="face-card-title face-card-name" data-face-name aria-expanded="false"${disabled}>${escapeHtml(currentName)}</button>`
+    : `<div class="face-card-title" tabindex="-1">${escapeHtml(currentName)}</div>`;
   const detail = face.dismissed ? t('face_dismissed')
     : face.person_tag_id != null ? t('face_confirmed_identity')
-      : suggestion ? t('face_suggested_person', { name: suggestion.name || '' })
-        : t('face_unnamed');
+      : suggestion ? t('face_suggested_person', { name: suggestion.name || '' }) : '';
+  const detailMarkup = detail ? `<div class="face-card-meta">${escapeHtml(detail)}</div>` : '';
   return `<article class="face-card" data-face-id="${id}">
-    ${removeButton}<div class="face-card-image-row">${image}<div class="face-card-copy">${title}<div class="face-card-meta">${escapeHtml(mediaLabel)}</div><div class="face-card-meta">${escapeHtml(detail)}</div></div></div>
+    ${removeButton}<div class="face-card-image-row">${image}<div class="face-card-copy">${title}<div class="face-card-meta">${escapeHtml(mediaLabel)}</div>${detailMarkup}</div></div>
   </article>`;
 }
 
@@ -747,17 +747,17 @@ async function refreshInspectorFaces(mediaId, { force = false } = {}) {
 }
 
 function handleInspectorFaceClick(event) {
-  const button = event.target.closest('button');
+  const button = event.target.closest('[data-face-name], [data-face-remove], [data-face-name-cancel]');
   if (!button || button.disabled) return;
   const card = button.closest('.face-card');
   const face = inspectorFaceById.get(card?.dataset.faceId);
-  if (!face || face.dismissed || busyFaces.has(String(face.id))) return;
+  if (!face || busyFaces.has(String(face.id))) return;
   const nameButton = card.querySelector('[data-face-name]');
   const form = card.querySelector('.face-card-controls');
   if (button.matches('[data-face-remove]')) {
     if (face.person_tag_id != null) updateInspectorFace(card, 'identity', { tag_id: null });
     else updateInspectorFace(card, 'dismiss', { dismissed: true });
-  } else if (form && (button === nameButton || button.matches('[data-face-name-cancel]'))) {
+  } else if (form) {
     form.remove();
     nameButton.setAttribute('aria-expanded', 'false');
     nameButton.focus();
@@ -779,8 +779,6 @@ function handleInspectorFaceClick(event) {
     const editor = card.querySelector('form');
     const input = editor.elements.personName;
     const select = editor.elements.person;
-    select.value = String(face.person_tag_id ?? '');
-    if (!select.value && face.person_name) input.value = face.person_name;
     input.addEventListener('input', () => {
       if (input.value.trim()) select.value = '';
     });
@@ -804,7 +802,7 @@ async function updateInspectorFace(card, action, fields) {
   const key = card.dataset.faceId;
   const face = inspectorFaceById.get(key);
   const mediaId = Number(face?.media_id);
-  if (!face || face.dismissed || busyFaces.has(key) || mediaId !== currentInspectorMediaId) return;
+  if (!face || busyFaces.has(key) || mediaId !== currentInspectorMediaId) return;
   const form = card.querySelector('.face-card-controls');
   const focusWasInCard = card.contains(document.activeElement);
   const controls = card.querySelectorAll('button, input, select');
@@ -833,16 +831,16 @@ async function updateInspectorFace(card, action, fields) {
     if (currentInspectorMediaId === mediaId) {
       const refreshedCard = byId('inspectorFaceList')?.querySelector(`.face-card[data-face-id="${key}"]`);
       const nameButton = refreshedCard?.querySelector('[data-face-name]');
-      const removeButton = refreshedCard?.querySelector('[data-face-remove]');
-      if (nameButton) nameButton.disabled = false;
-      if (removeButton) removeButton.disabled = false;
+      for (const button of refreshedCard?.querySelectorAll('[data-face-name], [data-face-remove]') || []) {
+        button.disabled = false;
+      }
       if (failed && form && nameButton && !refreshedCard.querySelector('.face-card-controls')) {
         refreshedCard.append(form);
         nameButton.setAttribute('aria-expanded', 'true');
       }
       if (focusWasInCard && document.activeElement === document.body) {
         if (failed && form?.isConnected) form.elements.personName.focus();
-        else nameButton?.focus();
+        else refreshedCard?.querySelector('.face-card-title')?.focus();
       }
     }
   }
