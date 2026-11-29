@@ -264,24 +264,30 @@ Status Engine::load() {
 
 void Engine::unload() {
 #if IMAGINE_FACE_ANALYSIS_BUILT
-    std::unique_lock lock(impl_->sessionMutex);
-    if (!impl_->info.loaded && !impl_->imageSession && !impl_->textSession) {
-        return;
+    {
+        std::unique_lock lock(impl_->sessionMutex);
+        if (!impl_->info.loaded && !impl_->imageSession && !impl_->textSession) {
+            return;
+        }
+        impl_->imageSession.reset();
+        impl_->textSession.reset();
+        impl_->imageInputName.clear();
+        impl_->imageOutputName.clear();
+        impl_->textInputIdsName.clear();
+        impl_->textAttentionMaskName.clear();
+        impl_->textOutputName.clear();
+        impl_->info.loaded = false;
     }
-    impl_->imageSession.reset();
-    impl_->textSession.reset();
-    impl_->imageInputName.clear();
-    impl_->imageOutputName.clear();
-    impl_->textInputIdsName.clear();
-    impl_->textAttentionMaskName.clear();
-    impl_->textOutputName.clear();
-    impl_->info.loaded = false;
-#if defined(_WIN32)
-    SetProcessWorkingSetSize(GetCurrentProcess(), static_cast<SIZE_T>(-1), static_cast<SIZE_T>(-1));
-#elif defined(__linux__)
-    malloc_trim(0);
-#endif
+    trimWorkingSet();
     IMAGINE_LOG_INFO("CLIP engine models unloaded; working set memory reclaimed");
+#endif
+}
+
+void Engine::trimWorkingSet() {
+#if IMAGINE_FACE_ANALYSIS_BUILT && defined(_WIN32)
+    SetProcessWorkingSetSize(GetCurrentProcess(), static_cast<SIZE_T>(-1), static_cast<SIZE_T>(-1));
+#elif IMAGINE_FACE_ANALYSIS_BUILT && defined(__linux__)
+    malloc_trim(0);
 #endif
 }
 

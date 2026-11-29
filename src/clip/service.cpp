@@ -296,6 +296,7 @@ struct Service::Impl {
         }
     };
     std::shared_ptr<VectorIndex> index{std::make_shared<VectorIndex>()};
+    bool indexLoaded{false};
     std::optional<int64_t> indexDataVersion;
     
     std::atomic<bool> cancelRequested{false};
@@ -336,11 +337,85 @@ struct Service::Impl {
     std::mutex idleMutex;
     std::condition_variable idleCv;
     bool idleWorkerStop{false};
-    std::chrono::steady_clock::time_point lastActivityTime{};
+    bool workingSetTrimPending{false};
+    std::chrono::steady_clock::time_point lastModelActivityTime{};
     bool jobRunning{false};
     int activeSearchCount{0};
     std::jthread idleWorker;
     std::jthread worker;
+
+    bool busyLocked() const {
+        return jobRunning || activeSearchCount > 0;
+    }
+
+    enum class IdleAction { None, UnloadModel, TrimWorkingSet };
+
+    IdleAction takeIdleActionLocked(bool modelLoaded) {
+        const bool trimPending = workingSetTrimPending;
+        workingSetTrimPending = false;
+        if (modelLoaded) {
+            return IdleAction::UnloadModel;
+        }
+        return trimPending ? IdleAction::TrimWorkingSet : IdleAction::None;
+    }
+
+    void performIdleAction(IdleAction action) {
+        if (action == IdleAction::UnloadModel) {
+            engine.unload();
+        } else if (action == IdleAction::TrimWorkingSet) {
+            Engine::trimWorkingSet();
+        }
+    }
+
+    IdleAction finishActivityLocked(bool usedModel) {
+        if (usedModel) {
+            lastModelActivityTime = std::chrono::steady_clock::now();
+        }
+        if (idleUnloadSec <= 0 && !busyLocked()) {
+            return takeIdleActionLocked(engine.isLoaded());
+        }
+        return IdleAction::None;
+    }
+
+    struct SearchActivity {
+        Impl& impl;
+        bool usesModel;
+
+        explicit SearchActivity(Impl& impl, bool usesModel = true)
+            : impl(impl), usesModel(usesModel) {
+            std::lock_guard lock(impl.idleMutex);
+            ++impl.activeSearchCount;
+            impl.idleCv.notify_all();
+        }
+
+        SearchActivity(const SearchActivity&) = delete;
+        SearchActivity& operator=(const SearchActivity&) = delete;
+        SearchActivity(SearchActivity&&) = delete;
+        SearchActivity& operator=(SearchActivity&&) = delete;
+
+        ~SearchActivity() {
+            IdleAction action;
+            {
+                std::lock_guard lock(impl.idleMutex);
+                --impl.activeSearchCount;
+                impl.workingSetTrimPending |= !usesModel;
+                action = impl.finishActivityLocked(usesModel);
+            }
+            impl.idleCv.notify_all();
+            impl.performIdleAction(action);
+        }
+    };
+
+    void finishJob() {
+        IdleAction action;
+        {
+            std::lock_guard lock(idleMutex);
+            jobRunning = false;
+            action = finishActivityLocked(true);
+        }
+        idleCv.notify_all();
+        performIdleAction(action);
+    }
 
     void idleLoop(std::stop_token stopToken) {
         std::stop_callback stopWake(stopToken, [this]() {
@@ -349,31 +424,27 @@ struct Service::Impl {
         });
         std::unique_lock lock(idleMutex);
         while (!stopToken.stop_requested() && !idleWorkerStop) {
-            const bool busy = jobRunning || activeSearchCount > 0;
-            if (!busy && engine.isLoaded()) {
-                auto now = std::chrono::steady_clock::now();
-                auto elapsed = std::chrono::duration_cast<std::chrono::seconds>(now - lastActivityTime).count();
-                if (elapsed >= idleUnloadSec) {
-                    bool shouldUnload = false;
-                    if (!jobRunning && activeSearchCount == 0) {
-                        shouldUnload = true;
-                    }
-                    if (shouldUnload) {
-                        lock.unlock();
-                        engine.unload();
-                        lock.lock();
-                    }
-                } else {
-                    auto waitTime = std::chrono::seconds(idleUnloadSec - elapsed);
-                    idleCv.wait_for(lock, waitTime, [&] {
-                        return stopToken.stop_requested() || idleWorkerStop || jobRunning || activeSearchCount > 0;
-                    });
-                }
-            } else {
-                idleCv.wait(lock, [&] {
-                    return stopToken.stop_requested() || idleWorkerStop || (!jobRunning && activeSearchCount == 0 && engine.isLoaded());
-                });
+            if (busyLocked()) {
+                idleCv.wait(lock);
+                continue;
             }
+
+            const bool modelLoaded = engine.isLoaded();
+            if (modelLoaded) {
+                const auto deadline = lastModelActivityTime + std::chrono::seconds(idleUnloadSec);
+                if (std::chrono::steady_clock::now() < deadline) {
+                    idleCv.wait_until(lock, deadline);
+                    continue;
+                }
+            } else if (!workingSetTrimPending) {
+                idleCv.wait(lock);
+                continue;
+            }
+
+            const auto action = takeIdleActionLocked(modelLoaded);
+            lock.unlock();
+            performIdleAction(action);
+            lock.lock();
         }
     }
 };
@@ -392,7 +463,6 @@ Service::Service(db::CatalogDb& db, std::string cacheDirectory, PathResolver res
     impl_->db.invalidateSemanticVector_ = [index = std::weak_ptr(impl_->index)](MediaId mediaId) {
         if (auto existing = index.lock()) existing->remove(mediaId);
     };
-    loadIndex();
     auto updateRes = impl_->db.conn_.prepare("UPDATE semantic_jobs SET state='interrupted' WHERE state IN ('running','cancelling');");
     if (updateRes.isOk()) {
         auto update = std::move(updateRes.value());
@@ -400,7 +470,8 @@ Service::Service(db::CatalogDb& db, std::string cacheDirectory, PathResolver res
     }
 
     impl_->idleUnloadSec = envInt("IMAGINE_CLIP_IDLE_UNLOAD_SEC", 30);
-    if (impl_->idleUnloadSec > 0 && impl_->engine.info().ready) {
+    // Stored embeddings can be scanned even when model files are unavailable.
+    if (impl_->idleUnloadSec > 0 && impl_->engine.info().built) {
         impl_->idleWorker = std::jthread([this](std::stop_token stopToken) { impl_->idleLoop(stopToken); });
     }
 }
@@ -465,6 +536,7 @@ void Service::loadIndex() const {
     if (readResult == StepResult::Error) return;
     int count = static_cast<int>(loadedIds.size());
     impl_->index->loadBulk(std::move(loadedIds), std::move(loadedVectors), targetDim);
+    impl_->indexLoaded = true;
     impl_->indexDataVersion = version;
 
     auto t1 = std::chrono::steady_clock::now();
@@ -472,11 +544,11 @@ void Service::loadIndex() const {
     IMAGINE_LOG_INFO("Loaded " + std::to_string(count) + " semantic vectors in " + std::to_string(ms) + " ms");
 }
 
-void Service::refreshIndexFromExternalChanges() const {
+void Service::ensureIndexLoaded() const {
     if (!impl_->engine.info().ready) return;
     std::lock_guard<std::recursive_mutex> lock(impl_->db.mutex_);
     const auto version = dataVersion(impl_->db.conn_);
-    if (version && version != impl_->indexDataVersion) loadIndex();
+    if (!impl_->indexLoaded || (version && version != impl_->indexDataVersion)) loadIndex();
 }
 
 void Service::removeMedia(MediaId mediaId) {
@@ -484,23 +556,48 @@ void Service::removeMedia(MediaId mediaId) {
 }
 
 bool Service::hasMedia(MediaId mediaId) const {
-    refreshIndexFromExternalChanges();
+    ensureIndexLoaded();
     return impl_->index->has(mediaId);
 }
 
 nlohmann::json Service::status() const {
-    refreshIndexFromExternalChanges();
     const auto info = impl_->engine.info();
-    const bool isLoaded = impl_->engine.isLoaded();
     size_t size = 0;
+    bool indexLoaded;
     {
-        std::shared_lock lock(impl_->index->mutex);
-        size = impl_->index->ids.size();
+        std::lock_guard dbLock(impl_->db.mutex_);
+        indexLoaded = impl_->indexLoaded;
+        const auto version = indexLoaded ? dataVersion(impl_->db.conn_) : std::nullopt;
+        if (!info.ready || (indexLoaded && (!version || version == impl_->indexDataVersion))) {
+            std::shared_lock indexLock(impl_->index->mutex);
+            size = impl_->index->ids.size();
+        } else {
+            // SQLite can inspect a BLOB's type and length without reading the full vector.
+            auto countRes = impl_->db.conn_.prepare(
+                "SELECT COUNT(*) FROM semantic_index_state s "
+                "JOIN media_items m ON m.id = s.media_id AND m.content_hash = s.content_hash "
+                "WHERE m.media_type = 'photo' AND s.model_id = ? AND s.model_revision = ? "
+                "AND s.vector_dim > 0 AND (? <= 0 OR s.vector_dim = ?) "
+                "AND typeof(s.embedding) = 'blob' AND length(s.embedding) = s.vector_dim * ? "
+                "AND (s.error_text IS NULL OR s.error_text = '');");
+            if (countRes.isOk()) {
+                auto& stmt = countRes.value();
+                stmt.bind(1, info.modelId);
+                stmt.bind(2, info.modelRevision);
+                stmt.bind(3, info.vectorDim);
+                stmt.bind(4, info.vectorDim);
+                stmt.bind(5, static_cast<int>(sizeof(float)));
+                if (stmt.step() == StepResult::Row) {
+                    size = static_cast<size_t>(stmt.getInt64(0));
+                }
+            }
+        }
     }
     return json{
         {"built", info.built},
         {"ready", info.ready},
-        {"loaded", isLoaded},
+        {"loaded", info.loaded},
+        {"indexLoaded", indexLoaded},
         {"modelId", info.modelId},
         {"modelRevision", info.modelRevision},
         {"vectorDim", info.vectorDim},
@@ -521,32 +618,7 @@ Result<SearchResult> Service::search(const SearchRequest& request) {
 
     if (!impl_->engine.info().ready) return Status::internal("CLIP engine is not ready");
 
-    {
-        std::lock_guard<std::mutex> lock(impl_->idleMutex);
-        impl_->activeSearchCount++;
-    }
-    impl_->idleCv.notify_all();
-
-    struct ActivityGuard {
-        Service::Impl& impl;
-        ~ActivityGuard() {
-            bool shouldUnload = false;
-            {
-                std::lock_guard<std::mutex> lock(impl.idleMutex);
-                impl.activeSearchCount--;
-                impl.lastActivityTime = std::chrono::steady_clock::now();
-                if (impl.idleUnloadSec <= 0 && !impl.jobRunning && impl.activeSearchCount == 0) {
-                    shouldUnload = true;
-                }
-            }
-            if (shouldUnload) {
-                impl.engine.unload();
-            } else {
-                impl.idleCv.notify_all();
-            }
-        }
-    };
-    ActivityGuard activityGuard{*impl_};
+    Impl::SearchActivity activity{*impl_};
 
     auto t0 = std::chrono::steady_clock::now();
     const int limit = std::clamp(request.limit, 1, 1000);
@@ -596,7 +668,7 @@ Result<SearchResult> Service::search(const SearchRequest& request) {
         }
     }
 
-    refreshIndexFromExternalChanges();
+    ensureIndexLoaded();
     auto hits = impl_->index->search(
         queryVec.data(),
         limit,
@@ -662,10 +734,13 @@ Result<SearchResult> Service::search(const SearchRequest& request) {
 }
 
 Result<SearchResult> Service::findSimilar(MediaId mediaId, int limit) {
+    // Scanning stored vectors touches pages even when no model is loaded.
+    Impl::SearchActivity activity{*impl_, /*usesModel=*/false};
+
     auto t0 = std::chrono::steady_clock::now();
     const int clampedLimit = std::clamp(limit, 1, 1000);
     
-    refreshIndexFromExternalChanges();
+    ensureIndexLoaded();
     int dim = 0;
     std::vector<float> queryVec = impl_->index->get(mediaId, dim);
     if (queryVec.empty()) {
@@ -898,20 +973,7 @@ void Service::runJob(int64_t jobId, std::string scope, std::vector<MediaId> medi
     struct JobGuard {
         Service::Impl& impl;
         ~JobGuard() {
-            bool shouldUnload = false;
-            {
-                std::lock_guard<std::mutex> lock(impl.idleMutex);
-                impl.jobRunning = false;
-                impl.lastActivityTime = std::chrono::steady_clock::now();
-                if (impl.idleUnloadSec <= 0 && impl.activeSearchCount == 0) {
-                    shouldUnload = true;
-                }
-            }
-            if (shouldUnload) {
-                impl.engine.unload();
-            } else {
-                impl.idleCv.notify_all();
-            }
+            impl.finishJob();
         }
     };
     JobGuard jobGuard{*impl_};
@@ -1170,7 +1232,9 @@ void Service::runJob(int64_t jobId, std::string scope, std::vector<MediaId> medi
                     updateProgress("failed", commit.message());
                     continue;
                 }
-                impl_->index->add(mediaId, encodeRes.value().data(), static_cast<int>(encodeRes.value().size()));
+                if (impl_->indexLoaded) {
+                    impl_->index->add(mediaId, encodeRes.value().data(), static_cast<int>(encodeRes.value().size()));
+                }
                 updateProgress("processed");
             }
         }
@@ -1290,7 +1354,7 @@ std::vector<VisualDuplicatePair> Service::findVisualDuplicatePairs(
     float threshold,
     const std::unordered_set<MediaId>& allowedIds
 ) const {
-    refreshIndexFromExternalChanges();
+    ensureIndexLoaded();
     std::vector<VisualDuplicatePair> pairs;
     impl_->index->visitDuplicatePairs(threshold,
         [&](MediaId id) { return allowedIds.empty() || allowedIds.contains(id); },
@@ -1305,7 +1369,7 @@ std::vector<VisualDuplicateGroup> Service::scanVisualDuplicates(
     const std::unordered_set<MediaId>& allowedIds,
     const std::unordered_set<MediaId>& exactHashMemberIds
 ) const {
-    refreshIndexFromExternalChanges();
+    ensureIndexLoaded();
     auto dismissed = loadDismissedPairs(impl_->db);
     std::unordered_set<MediaId> exactMembers = exactHashMemberIds.empty()
         ? loadExactDuplicateMembers(impl_->db)
@@ -1367,11 +1431,13 @@ std::vector<VisualDuplicateGroup> Service::scanVisualDuplicates(
 }
 
 void Service::addMediaVector(MediaId id, const float* embedding, int dim) {
+    std::lock_guard lock(impl_->db.mutex_);
+    ensureIndexLoaded();
     impl_->index->add(id, embedding, dim);
 }
 
 void Service::addMediaVector(MediaId id, const std::vector<float>& embedding) {
-    impl_->index->add(id, embedding.data(), static_cast<int>(embedding.size()));
+    addMediaVector(id, embedding.data(), static_cast<int>(embedding.size()));
 }
 
 void Service::reloadIndex() {
@@ -1592,17 +1658,11 @@ void Service::runTagJob(int64_t jobId, std::string scope, std::vector<MediaId> c
 
     struct TagJobGuard {
         Service::Impl& impl;
-        int64_t jobId;
         ~TagJobGuard() {
-            {
-                std::lock_guard<std::mutex> lock(impl.idleMutex);
-                impl.jobRunning = false;
-                impl.lastActivityTime = std::chrono::steady_clock::now();
-            }
             impl.cancelRequested.store(false);
-            impl.idleCv.notify_all();
+            impl.finishJob();
         }
-    } guard{*impl_, jobId};
+    } guard{*impl_};
 
     try {
         const auto info = impl_->engine.info();

@@ -10,6 +10,8 @@
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <chrono>
+#include <thread>
 #include <sqlite3.h>
 #include "imagine/thumbnail/generator.hpp"
 #include "imagine/metadata/hasher.hpp"
@@ -467,6 +469,73 @@ TEST(ClipServiceTest, RealModelsSearchPerformsOnDemandLoadAndUnload) {
     fs::remove_all(tempCache, ec);
 }
 
+TEST(ClipServiceTest, FindSimilarPreservesModelIdleDeadline) {
+    const char* modelDirectory = std::getenv("IMAGINE_CLIP_MODEL_DIR");
+    if (!modelDirectory || !*modelDirectory || IMAGINE_FACE_ANALYSIS_BUILT == 0) {
+        GTEST_SKIP() << "Requires ONNX Runtime and real CLIP models";
+    }
+
+    const char* previousTimeout = std::getenv("IMAGINE_CLIP_IDLE_UNLOAD_SEC");
+    struct EnvGuard {
+        std::string previous;
+        ~EnvGuard() { setTestEnv("IMAGINE_CLIP_IDLE_UNLOAD_SEC", previous); }
+    } guard{previousTimeout ? previousTimeout : ""};
+    setTestEnv("IMAGINE_CLIP_IDLE_UNLOAD_SEC", "2");
+
+    imagine::db::CatalogDb db;
+    ASSERT_TRUE(db.open(":memory:").isOk());
+
+    imagine::MediaItem photo;
+    photo.file_path = "source.jpg";
+    photo.file_name = "source.jpg";
+    photo.content_hash = "source";
+    photo.media_type = "photo";
+    auto id = db.insertMedia(photo);
+    ASSERT_TRUE(id.isOk());
+
+    imagine::clip::Service svc(db, "", [](const std::string& path) { return path; });
+    const auto info = svc.status();
+    ASSERT_TRUE(info["ready"].get<bool>());
+    const auto modelId = info["modelId"].get<std::string>();
+    const auto revision = info["modelRevision"].get<std::string>();
+    const auto vectorDim = info["vectorDim"].get<int>();
+    std::vector<float> embedding(vectorDim, 0.0f);
+    ASSERT_FALSE(embedding.empty());
+    embedding.front() = 1.0f;
+    {
+        auto stmt = db.connection().prepare(
+            "INSERT INTO semantic_index_state (media_id, model_id, model_revision, preprocess_id, vector_dim, embedding, content_hash, indexed_at) "
+            "VALUES (?, ?, ?, '', ?, ?, ?, 100);"
+        );
+        ASSERT_TRUE(stmt.isOk());
+        stmt.value().bind(1, id.value());
+        stmt.value().bind(2, modelId);
+        stmt.value().bind(3, revision);
+        stmt.value().bind(4, vectorDim);
+        ASSERT_EQ(sqlite3_bind_blob(stmt.value().raw(), 5, embedding.data(),
+                                    static_cast<int>(embedding.size() * sizeof(float)), SQLITE_TRANSIENT), SQLITE_OK);
+        stmt.value().bind(6, photo.content_hash);
+        ASSERT_EQ(stmt.value().step(), imagine::db::StepResult::Done);
+    }
+
+    imagine::clip::SearchRequest request;
+    request.query = "a photo of a cat";
+    auto search = svc.search(request);
+    ASSERT_TRUE(search.isOk()) << search.status().message();
+    const auto searchFinished = std::chrono::steady_clock::now();
+    ASSERT_TRUE(svc.status()["loaded"].get<bool>());
+
+    std::this_thread::sleep_until(searchFinished + std::chrono::milliseconds(1300));
+    ASSERT_TRUE(svc.status()["loaded"].get<bool>());
+    auto similar = svc.findSimilar(id.value());
+    ASSERT_TRUE(similar.isOk()) << similar.status().message();
+    EXPECT_TRUE(svc.status()["loaded"].get<bool>());
+
+    // A deadline restarted by Find Similar would run until at least 3.3 s.
+    std::this_thread::sleep_until(searchFinished + std::chrono::milliseconds(2600));
+    EXPECT_FALSE(svc.status()["loaded"].get<bool>());
+}
+
 TEST(ClipServiceTest, IndexingSkipsAlreadyIndexedUnlessForce) {
     const char* modelDirectory = std::getenv("IMAGINE_CLIP_MODEL_DIR");
     if (!modelDirectory || !*modelDirectory) {
@@ -537,6 +606,9 @@ TEST(ClipServiceTest, IndexingSkipsAlreadyIndexedUnlessForce) {
         EXPECT_EQ(r1.value()["processed"], 1);
         EXPECT_EQ(r1.value()["skipped"], 0);
         EXPECT_EQ(r1.value()["failed"], 0);
+        const auto indexStatus = svc.status();
+        EXPECT_FALSE(indexStatus["indexLoaded"].get<bool>());
+        EXPECT_EQ(indexStatus["indexSize"].get<int>(), 1);
 
         int64_t t1 = 0;
         std::vector<uint8_t> blob1;
@@ -798,12 +870,16 @@ TEST(ClipServiceTest, RemoveMediaAndFindSimilarExcludesDeleted) {
         insertState(id2, "h2", v2);
 
         imagine::clip::Service svc(db, tempCache.string(), [](const std::string& p) { return p; });
-        EXPECT_EQ(svc.status()["indexSize"].get<int>(), 2);
+        const auto beforeSearch = svc.status();
+        EXPECT_FALSE(beforeSearch["indexLoaded"].get<bool>());
+        EXPECT_EQ(beforeSearch["indexSize"].get<int>(), 2);
+        EXPECT_FALSE(svc.status()["indexLoaded"].get<bool>());
 
         auto sim1 = svc.findSimilar(id1, 10);
         ASSERT_TRUE(sim1.isOk());
         EXPECT_EQ(sim1.value().items.size(), 1u);
         EXPECT_EQ(sim1.value().items[0].mediaId, id2);
+        EXPECT_TRUE(svc.status()["indexLoaded"].get<bool>());
 
         ASSERT_TRUE(db.deleteMedia(id2).isOk());
         svc.removeMedia(id2);

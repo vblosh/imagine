@@ -44,7 +44,10 @@ public:
 
     Status initialize(bool eager = false);
     Status load();
+    // Releases loaded ONNX sessions and trims the process working set.
     void unload();
+    // Requests an OS working-set trim without changing model residency.
+    static void trimWorkingSet();
     bool isLoaded() const;
     ClipRuntimeInfo info() const;
     ClipTimings lastTimings() const;
