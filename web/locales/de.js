@@ -356,6 +356,7 @@ export default {
     map_move_prompt_many: 'Klicken Sie auf die Karte, um {count} Fotos zu verschieben.',
     map_move_saving: 'Standort wird gespeichert …',
     map_move_here: 'Hierher verschieben',
+    map_place_here: 'Hier platzieren',
     toast_geotag_incomplete: 'Der Standort von {count} Fotos konnte nicht aktualisiert werden.',
 
     // Timeline

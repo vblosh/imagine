@@ -356,6 +356,7 @@ export default {
     map_move_prompt_many: 'Нажмите на карту, чтобы переместить выбранные фото ({count}).',
     map_move_saving: 'Сохранение местоположения…',
     map_move_here: 'Переместить сюда',
+    map_place_here: 'Разместить здесь',
     toast_geotag_incomplete: 'Не удалось обновить местоположение фото ({count}).',
 
     // Timeline

@@ -147,12 +147,34 @@
 
 .face-inspector-section .face-card {
   position: relative;
-  padding-right: 32px;
+}
+
+.face-inspector-section .face-card-image-row {
+  padding-right: 22px;
 }
 
 .face-inspector-section .face-card-copy {
   min-width: 0;
   padding-right: 6px;
+}
+
+.face-card-name {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--text-primary);
+  text-align: left;
+  text-decoration: underline;
+  cursor: pointer;
+}
+
+.face-card-name:hover:not(:disabled) {
+  color: var(--accent-color);
+}
+
+.face-card-name:disabled {
+  opacity: 0.55;
+  cursor: wait;
 }
 
 .face-card-remove {

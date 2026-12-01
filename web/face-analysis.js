@@ -509,6 +509,11 @@ function peopleTags() {
   return (state.tags || []).filter(tag => String(tag.category || 'keyword').toLowerCase() === 'people');
 }
 
+function peopleOptions() {
+  return `<option value="">${escapeHtml(t('face_choose_person'))}</option>` + peopleTags()
+    .map(tag => `<option value="${Number(tag.id)}">${escapeHtml(tag.name)}</option>`).join('');
+}
+
 function safeCropUrl(face) {
   const fallback = `/api/faces/${encodeURIComponent(Number(face.id) || 0)}/crop?revision=${encodeURIComponent(Number(face.revision) || 0)}`;
   const candidate = typeof face.crop_url === 'string' ? face.crop_url : '';
@@ -519,20 +524,24 @@ function safeCropUrl(face) {
 function faceCardMarkup(face) {
   const id = Number(face.id);
   if (!Number.isInteger(id) || id <= 0) return '';
-  const currentName = face.person_name || t('face_name_person');
+  const currentName = face.person_name || t('face_unnamed');
   const image = `<img class="face-card-crop" src="${escapeHtml(safeCropUrl(face))}" alt="${escapeHtml(t('face_crop_alt', { name: currentName }))}" loading="lazy">`;
   const mediaLabel = t('face_open_photo', { id: Number(face.media_id) || '' });
   const suggestion = !face.dismissed && Array.isArray(face.suggestions) ? face.suggestions[0] : null;
   const removeLabel = face.person_tag_id != null ? t('face_clear_identity') : t('face_dismiss');
-  const removeButton = !face.dismissed
-    ? `<button type="button" class="face-card-remove" data-face-remove data-face-id="${id}" title="${escapeHtml(removeLabel)}" aria-label="${escapeHtml(removeLabel)}"${busyFaces.has(String(id)) ? ' disabled' : ''}>×</button>`
+  const disabled = busyFaces.has(String(id)) ? ' disabled' : '';
+  const removeButton = !face.dismissed || face.person_tag_id != null
+    ? `<button type="button" class="face-card-remove" data-face-remove title="${escapeHtml(removeLabel)}" aria-label="${escapeHtml(removeLabel)}"${disabled}>×</button>`
     : '';
+  const title = face.person_tag_id == null
+    ? `<button type="button" class="face-card-title face-card-name" data-face-name aria-expanded="false"${disabled}>${escapeHtml(currentName)}</button>`
+    : `<div class="face-card-title" tabindex="-1">${escapeHtml(currentName)}</div>`;
   const detail = face.dismissed ? t('face_dismissed')
     : face.person_tag_id != null ? t('face_confirmed_identity')
-      : suggestion ? t('face_suggested_person', { name: suggestion.name || '' })
-        : t('face_unnamed');
+      : suggestion ? t('face_suggested_person', { name: suggestion.name || '' }) : '';
+  const detailMarkup = detail ? `<div class="face-card-meta">${escapeHtml(detail)}</div>` : '';
   return `<article class="face-card" data-face-id="${id}">
-    ${removeButton}<div class="face-card-image-row">${image}<div class="face-card-copy"><div class="face-card-title">${escapeHtml(currentName)}</div><div class="face-card-meta">${escapeHtml(mediaLabel)}</div><div class="face-card-meta">${escapeHtml(detail)}</div></div></div>
+    ${removeButton}<div class="face-card-image-row">${image}<div class="face-card-copy">${title}<div class="face-card-meta">${escapeHtml(mediaLabel)}</div>${detailMarkup}</div></div>
   </article>`;
 }
 
@@ -704,6 +713,10 @@ async function refreshInspectorFaces(mediaId, { force = false } = {}) {
   const requestId = ++inspectorRequestId;
   if (status) status.textContent = t('face_loading');
   if (list) {
+    if (list.dataset.mediaId !== String(id)) {
+      list.replaceChildren();
+      inspectorFaceById.clear();
+    }
     list.dataset.mediaId = String(id);
     list.dataset.loaded = 'false';
   }
@@ -712,7 +725,7 @@ async function refreshInspectorFaces(mediaId, { force = false } = {}) {
     if (requestId !== inspectorRequestId || currentInspectorMediaId !== id) return;
     const faces = Array.isArray(data.faces) ? data.faces : [];
     if (list) {
-      renderFaceCards(list, faces, 'inspector');
+      renderFaceCards(list, faces);
       list.dataset.loaded = 'true';
     }
     const stateName = String(data.state || '').toLowerCase();
@@ -733,28 +746,72 @@ async function refreshInspectorFaces(mediaId, { force = false } = {}) {
   }
 }
 
-async function removeInspectorFace(event) {
-  const button = event.target.closest('[data-face-remove][data-face-id]');
+function handleInspectorFaceClick(event) {
+  const button = event.target.closest('[data-face-name], [data-face-remove], [data-face-name-cancel]');
   if (!button || button.disabled) return;
-  const id = Number(button.dataset.faceId);
-  const key = String(id);
-  const face = inspectorFaceById.get(key);
-  const list = byId('inspectorFaceList');
-  const mediaId = Number(face && face.media_id);
-  if (!Number.isInteger(id) || id <= 0 || !face || face.dismissed || busyFaces.has(key) ||
-      !Number.isInteger(mediaId) || mediaId <= 0 || Number(list?.dataset.mediaId) !== mediaId) return;
+  const card = button.closest('.face-card');
+  const face = inspectorFaceById.get(card?.dataset.faceId);
+  if (!face || busyFaces.has(String(face.id))) return;
+  const nameButton = card.querySelector('[data-face-name]');
+  const form = card.querySelector('.face-card-controls');
+  if (button.matches('[data-face-remove]')) {
+    if (face.person_tag_id != null) updateInspectorFace(card, 'identity', { tag_id: null });
+    else updateInspectorFace(card, 'dismiss', { dismissed: true });
+  } else if (form) {
+    form.remove();
+    nameButton.setAttribute('aria-expanded', 'false');
+    nameButton.focus();
+  } else if (button === nameButton) {
+    card.insertAdjacentHTML('beforeend', `
+      <form class="face-card-controls">
+        <label>${escapeHtml(t('face_choose_person'))}
+          <select class="face-person-select" name="person">${peopleOptions()}</select>
+        </label>
+        <label>${escapeHtml(t('face_name_person'))}
+          <input class="face-name-input" name="personName" type="text" maxlength="100"
+            placeholder="${escapeHtml(t('face_name_placeholder'))}">
+        </label>
+        <div class="face-card-actions">
+          <button type="submit" class="btn btn-primary">${escapeHtml(t('face_save_identity'))}</button>
+          <button type="button" class="btn btn-secondary" data-face-name-cancel>${escapeHtml(t('cancel'))}</button>
+        </div>
+      </form>`);
+    const editor = card.querySelector('form');
+    const input = editor.elements.personName;
+    const select = editor.elements.person;
+    input.addEventListener('input', () => {
+      if (input.value.trim()) select.value = '';
+    });
+    select.addEventListener('change', () => {
+      if (select.value) input.value = '';
+    });
+    nameButton.setAttribute('aria-expanded', 'true');
+    input.focus();
+  }
+}
 
-  const clearIdentity = face.person_tag_id != null;
-  const action = clearIdentity ? 'identity' : 'dismiss';
-  const body = clearIdentity
-    ? { revision: Number(face.revision), tag_id: null }
-    : { revision: Number(face.revision), dismissed: true };
+function submitInspectorFaceName(event) {
+  const form = event.target.closest('.face-card-controls');
+  if (!form) return;
+  event.preventDefault();
+  const fields = readIdentityFields(form.elements.person, form.elements.personName);
+  if (fields) updateInspectorFace(form.closest('.face-card'), 'identity', fields);
+}
+
+async function updateInspectorFace(card, action, fields) {
+  const key = card.dataset.faceId;
+  const face = inspectorFaceById.get(key);
+  const mediaId = Number(face?.media_id);
+  if (!face || busyFaces.has(key) || mediaId !== currentInspectorMediaId) return;
+  const form = card.querySelector('.face-card-controls');
+  const focusWasInCard = card.contains(document.activeElement);
+  const controls = card.querySelectorAll('button, input, select');
   busyFaces.add(key);
-  button.disabled = true;
+  for (const control of controls) control.disabled = true;
+  let failed = false;
   try {
-    const path = `/api/faces/${encodeURIComponent(id)}/${action}`;
-    const updated = await api.post(path, body);
-    busyFaces.delete(key);
+    const path = `/api/faces/${encodeURIComponent(key)}/${action}`;
+    const updated = await api.post(path, { revision: Number(face.revision), ...fields });
     try {
       await refreshAfterFaceChanges([{ ...face, ...(updated || {}), media_id: Number(updated?.media_id) || mediaId }]);
     } catch (_) {
@@ -762,7 +819,7 @@ async function removeInspectorFace(event) {
     }
     try { await refreshOpenFaceGrid(); } catch (_) {}
   } catch (err) {
-    busyFaces.delete(key);
+    failed = true;
     if (currentInspectorMediaId === mediaId) {
       try { await refreshInspectorFaces(mediaId, { force: true }); } catch (_) {}
     }
@@ -770,7 +827,22 @@ async function removeInspectorFace(event) {
     showToast(t('face_action_error', { error: err.message }), 'error');
   } finally {
     busyFaces.delete(key);
-    if (button.isConnected) button.disabled = false;
+    for (const control of controls) control.disabled = false;
+    if (currentInspectorMediaId === mediaId) {
+      const refreshedCard = byId('inspectorFaceList')?.querySelector(`.face-card[data-face-id="${key}"]`);
+      const nameButton = refreshedCard?.querySelector('[data-face-name]');
+      for (const button of refreshedCard?.querySelectorAll('[data-face-name], [data-face-remove]') || []) {
+        button.disabled = false;
+      }
+      if (failed && form && nameButton && !refreshedCard.querySelector('.face-card-controls')) {
+        refreshedCard.append(form);
+        nameButton.setAttribute('aria-expanded', 'true');
+      }
+      if (focusWasInCard && document.activeElement === document.body) {
+        if (failed && form?.isConnected) form.elements.personName.focus();
+        else refreshedCard?.querySelector('.face-card-title')?.focus();
+      }
+    }
   }
 }
 
@@ -1602,8 +1674,7 @@ function populateFaceGridPeople() {
   const select = byId('faceGridPersonSelect');
   if (!select) return;
   const selected = select.value;
-  select.innerHTML = `<option value="">${escapeHtml(t('face_choose_person'))}</option>` + peopleTags()
-    .map(tag => `<option value="${Number(tag.id)}">${escapeHtml(tag.name)}</option>`).join('');
+  select.innerHTML = peopleOptions();
   if (Array.from(select.options).some(option => option.value === selected)) select.value = selected;
 }
 
@@ -1894,23 +1965,29 @@ async function rejectSelectedSuggestions(faces) {
   return applyFaceBatch('reject', facesWithTag);
 }
 
-async function applySelectedIdentity() {
-  const selected = selectedGridFaces();
-  if (!selected.length) return;
-  const tagId = byId('faceGridPersonSelect')?.value || '';
-  const name = byId('faceGridNameInput')?.value.trim() || '';
+function readIdentityFields(select, input) {
+  const tagId = select?.value || '';
+  const name = input?.value.trim() || '';
   if (!tagId && !name) {
     showToast(t('face_name_required'), 'error');
-    byId('faceGridNameInput')?.focus();
-    return;
+    input?.focus();
+    return null;
   }
   if (utf8ByteLength(name) > 100) {
     showToast(t('face_name_too_long'), 'error');
-    byId('faceGridNameInput')?.focus();
-    return;
+    input?.focus();
+    return null;
   }
+  return name ? { name } : { tag_id: Number(tagId) };
+}
+
+async function applySelectedIdentity() {
+  const selected = selectedGridFaces();
+  if (!selected.length) return;
+  const fields = readIdentityFields(byId('faceGridPersonSelect'), byId('faceGridNameInput'));
+  if (!fields) return;
   const viewToken = gridViewToken;
-  const result = await applyFaceBatch('identity', selected, name ? { name } : { tag_id: Number(tagId) });
+  const result = await applyFaceBatch('identity', selected, fields);
   if (viewToken === gridViewToken && result?.failures.length === 0) {
     byId('faceGridNameInput').value = '';
     byId('faceGridPersonSelect').value = '';
@@ -2214,7 +2291,8 @@ function bindFaceActions() {
   byId('faceGridDismissBtn')?.addEventListener('click', () => dismissSelected(true));
   byId('faceGridRestoreBtn')?.addEventListener('click', () => dismissSelected(false));
 
-  byId('inspectorFaceList')?.addEventListener('click', removeInspectorFace);
+  byId('inspectorFaceList')?.addEventListener('click', handleInspectorFaceClick);
+  byId('inspectorFaceList')?.addEventListener('submit', submitInspectorFaceName);
   byId('inspectorFaceOverlayToggle')?.addEventListener('change', async () => {
     if (currentInspectorMediaId) await refreshInspectorFaces(currentInspectorMediaId, { force: true });
   });
