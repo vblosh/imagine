@@ -6,7 +6,49 @@ inspired by Photoshop Elements Organizer.
 from datetime import datetime, timezone
 import re
 import sqlite3
+import pytest
 from playwright.sync_api import Page, expect
+
+
+@pytest.mark.parametrize(("category", "name"), [
+    ("people", "Alice"), ("places", "Beach"), ("events", "Birthday 2026"),
+])
+def test_set_category_cover(server, page: Page, category, name):
+    with sqlite3.connect(server["env"]["db_path"]) as conn:
+        conn.execute(
+            "INSERT INTO media_tags (media_id, tag_id) "
+            "SELECT m.id, t.id FROM media_items m CROSS JOIN tags t "
+            "WHERE m.file_name = 'portrait.bmp' AND t.category = ? AND t.name = ?",
+            (category, name),
+        )
+        photos = conn.execute(
+            "SELECT m.id, m.content_hash FROM media_items m "
+            "JOIN media_tags mt ON mt.media_id = m.id JOIN tags t ON mt.tag_id = t.id "
+            "WHERE t.category = ? AND t.name = ? ORDER BY m.date_taken DESC, m.id DESC",
+            (category, name),
+        ).fetchall()
+    assert len(photos) == 2
+    page.goto(server["url"])
+    tab = page.locator(f'.tab-btn[data-tab="{category}"]')
+    card = page.locator(".category-card-item", has_text=name)
+    button = page.locator("#inspectorSetAsCoverBtn")
+    for media_id, content_hash in photos:
+        tab.click()
+        card.click()
+        page.locator(f'.photo-card[data-id="{media_id}"]').click()
+        expect(button).to_have_text("Set as cover")
+        button.click()
+        expect(button).to_have_text("Current cover")
+        expect(button).to_be_disabled()
+        page.reload()
+        tab.click()
+        expect(card.locator("img")).to_have_attribute("src", f"/api/thumbnails/{content_hash}/256")
+
+    card.click()
+    media_cards = page.locator(".photo-card")
+    media_cards.first.click()
+    media_cards.nth(1).click(modifiers=["Control"])
+    expect(button).to_be_hidden()
 
 
 def test_people_grid_view_and_drilldown(server, page: Page):
@@ -406,6 +448,9 @@ def test_category_grid_skips_non_photo_for_cover(media_server, page: Page):
     drone_thumb = drone_card.locator("img.category-card-thumb")
     expect(drone_thumb).to_be_visible()
     expect(drone_thumb).to_have_attribute("src", re.compile(rf"/api/thumbnails/{video_hash}/256"))
+    drone_card.click()
+    page.locator(f'.photo-card[data-id="{video_id}"]').click()
+    expect(page.locator("#inspectorSetAsCoverBtn")).to_be_hidden()
 
 
 def test_category_grid_sort_combobox_defaults(server, page: Page):

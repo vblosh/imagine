@@ -10,6 +10,7 @@ import { dom } from './dom.js';
 import {
   openInspector,
   updateInspector,
+  updateInspectorCoverAction,
   patchInspectorRatingAndFlag,
 } from './inspector.js';
 import {
@@ -144,6 +145,7 @@ export function refreshAfterMediaLoad({ shouldPreserveScroll = false } = {}) {
 }
 
 export function refreshAfterMetadataLoad() {
+  updateInspectorCoverAction();
   renderSidebarTags();
   renderSidebarAlbums();
   renderSidebarFolders();
@@ -195,6 +197,7 @@ export function refreshAfterMetadataLoad() {
 }
 
 export async function loadMedia(append = false, options = {}) {
+  updateInspectorCoverAction();
   const result = await loadMediaData(append, options);
   if (!result) return;
   if (result.isCategoryView) {
@@ -303,6 +306,7 @@ export function initViews() {
 
   setCategoryViewActionHooks({
     updateSidebarActive,
+    updateInspectorCoverAction,
     loadMedia,
     updateFilterLabel,
     openTagModal,

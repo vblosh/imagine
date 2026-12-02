@@ -283,6 +283,89 @@ TEST_F(ServerTest, TagsApi) {
     EXPECT_EQ(tagsAfter.size(), 0u);
 }
 
+TEST_F(ServerTest, TagCoverApi) {
+    auto& database = catalog_->db();
+    const auto tag = database.createOrGetTag("Mountains", "places");
+    ASSERT_TRUE(tag.isOk());
+
+    MediaItem older;
+    older.file_path = "older.jpg";
+    older.file_name = "older.jpg";
+    older.content_hash = "tag-cover-older";
+    older.media_type = "photo";
+    older.date_taken = 1700000000;
+    const auto chosen = database.insertMedia(older);
+    ASSERT_TRUE(chosen.isOk());
+
+    MediaItem newer = older;
+    newer.file_path = "newer.jpg";
+    newer.file_name = "newer.jpg";
+    newer.content_hash = "tag-cover-newer";
+    newer.date_taken = 1700000100;
+    const auto fallback = database.insertMedia(newer);
+    ASSERT_TRUE(fallback.isOk());
+
+    MediaItem other = older;
+    other.file_path = "other.jpg";
+    other.file_name = "other.jpg";
+    other.content_hash = "tag-cover-other";
+    const auto untagged = database.insertMedia(other);
+    ASSERT_TRUE(untagged.isOk());
+    ASSERT_TRUE(database.addTagToMedia(chosen.value(), tag.value()).isOk());
+    ASSERT_TRUE(database.addTagToMedia(fallback.value(), tag.value()).isOk());
+
+    httplib::Client client("127.0.0.1", port_);
+    const auto path = "/api/tags/" + std::to_string(tag.value()) + "/cover";
+    const auto body = nlohmann::json{{"media_id", chosen.value()}}.dump();
+    server_->setApiToken("tag-cover-token");
+    const httplib::Headers headers{{"Authorization", "Bearer tag-cover-token"}};
+    auto unauthorized = client.Post(path, body, "application/json");
+    ASSERT_TRUE(unauthorized);
+    EXPECT_EQ(unauthorized->status, 401);
+
+    auto initial = client.Get("/api/tags");
+    ASSERT_TRUE(initial);
+    ASSERT_EQ(initial->status, 200);
+    const auto initialTag = nlohmann::json::parse(initial->body).at(0);
+    EXPECT_EQ(initialTag.at("cover_media_id"), fallback.value());
+    EXPECT_TRUE(initialTag.at("explicit_cover_media_id").is_null());
+
+    auto saved = client.Post(path, headers, body, "application/json");
+    ASSERT_TRUE(saved);
+    ASSERT_EQ(saved->status, 200);
+    const auto result = nlohmann::json::parse(saved->body);
+    EXPECT_EQ(result.at("status"), "ok");
+    EXPECT_EQ(result.at("tag_id"), tag.value());
+    EXPECT_EQ(result.at("media_id"), chosen.value());
+
+    for (const char* invalid : {"bad json", "{}", R"({"media_id":"1"})", R"({"media_id":0})",
+                                R"({"media_id":1.5})", R"({"media_id":9223372036854775808})"}) {
+        SCOPED_TRACE(invalid);
+        auto response = client.Post(path, headers, invalid, "application/json");
+        ASSERT_TRUE(response);
+        EXPECT_EQ(response->status, 400);
+    }
+
+    auto unassigned = client.Post(path, headers, nlohmann::json{{"media_id", untagged.value()}}.dump(),
+                                  "application/json");
+    ASSERT_TRUE(unassigned);
+    EXPECT_EQ(unassigned->status, 400);
+    auto missingMedia = client.Post(path, headers, R"({"media_id":99999})", "application/json");
+    ASSERT_TRUE(missingMedia);
+    EXPECT_EQ(missingMedia->status, 404);
+    auto missingTag = client.Post("/api/tags/99999/cover", headers, body, "application/json");
+    ASSERT_TRUE(missingTag);
+    EXPECT_EQ(missingTag->status, 404);
+
+    auto updated = client.Get("/api/tags");
+    ASSERT_TRUE(updated);
+    ASSERT_EQ(updated->status, 200);
+    const auto updatedTag = nlohmann::json::parse(updated->body).at(0);
+    EXPECT_EQ(updatedTag.at("cover_media_id"), chosen.value());
+    EXPECT_EQ(updatedTag.at("cover_hash"), older.content_hash);
+    EXPECT_EQ(updatedTag.at("explicit_cover_media_id"), chosen.value());
+}
+
 TEST_F(ServerTest, EventSuggestionsApiIsReadOnlyAndReportsSkippedItems) {
     MediaItem first;
     first.file_path = "trip/first.jpg";

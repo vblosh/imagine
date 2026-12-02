@@ -87,6 +87,7 @@ import {
   getActiveInspectorMediaId,
   updateInspector,
   updateInspectorAlbumActions,
+  setInspectorCover,
   updateInspectorMiniMap,
   openInspector,
   renderStarWidget,
@@ -1074,23 +1075,7 @@ export function setupEventListeners() {
   }
 
   if (dom.inspectorSetAsCoverBtn) {
-    dom.inspectorSetAsCoverBtn.addEventListener('click', async () => {
-      if (!state.activeAlbumId || state.selectedIds.size !== 1) return;
-      const mediaId = Array.from(state.selectedIds)[0];
-      const item = state.mediaItems.find(media => media.id === mediaId);
-      if (!item || item.media_type !== 'photo') return;
-
-      dom.inspectorSetAsCoverBtn.disabled = true;
-      try {
-        await api.post(`/api/albums/${state.activeAlbumId}/cover`, { media_id: mediaId });
-        await loadMetadata();
-        showToast(t('album_cover_updated'), 'success');
-      } catch (err) {
-        showToast(`${t('set_cover_failed')}: ${err.message}`, 'error');
-      } finally {
-        updateInspectorAlbumActions(item);
-      }
-    });
+    dom.inspectorSetAsCoverBtn.addEventListener('click', setInspectorCover);
   }
 
   // Batch Action Bar handlers

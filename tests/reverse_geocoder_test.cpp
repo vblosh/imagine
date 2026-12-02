@@ -299,6 +299,40 @@ TEST_F(GpsPlaceTagIntegrationTest, GpsChangeReplacesStaleTags) {
     EXPECT_EQ(findTag(tags, "Berlin"), nullptr);
 }
 
+TEST_F(GpsPlaceTagIntegrationTest, ContentChangePreservesCoversForRetainedGpsPlaces) {
+    const auto id = insertPhoto("place-cover");
+    ASSERT_TRUE(db_.updateGpsWithPlaceTags(id, true, 52.5200, 13.4050, std::nullopt).isOk());
+    const auto places = tagsFor(id);
+    for (const auto* name : {"Berlin", "Germany"}) {
+        const auto* tag = findTag(places, name);
+        ASSERT_NE(tag, nullptr);
+        ASSERT_TRUE(db_.setTagCover(tag->id, id).isOk());
+    }
+
+    auto photo = db_.getMediaById(id);
+    ASSERT_TRUE(photo.isOk());
+    photo.value().content_hash = "changed";
+    ASSERT_TRUE(db_.updateMedia(photo.value()).isOk());
+    ASSERT_TRUE(db_.applyGpsPlaceTags(id, true, 52.5200, 13.4050).isOk());
+    auto tags = db_.getAllTags();
+    ASSERT_TRUE(tags.isOk());
+    for (const auto* name : {"Berlin", "Germany"}) {
+        const auto* tag = findTag(tags.value(), name);
+        ASSERT_NE(tag, nullptr);
+        EXPECT_EQ(tag->explicit_cover_media_id, id);
+    }
+
+    ASSERT_TRUE(db_.updateGpsWithPlaceTags(id, true, 52.3906, 13.0645, std::nullopt).isOk());
+    tags = db_.getAllTags();
+    ASSERT_TRUE(tags.isOk());
+    const auto* berlin = findTag(tags.value(), "Berlin");
+    const auto* germany = findTag(tags.value(), "Germany");
+    ASSERT_NE(berlin, nullptr);
+    ASSERT_NE(germany, nullptr);
+    EXPECT_FALSE(berlin->explicit_cover_media_id.has_value());
+    EXPECT_EQ(germany->explicit_cover_media_id, id);
+}
+
 TEST_F(GpsPlaceTagIntegrationTest, ClearingGpsRemovesGpsTags) {
     const auto mediaId = insertPhoto("geo-clear");
     ASSERT_GT(mediaId, 0);

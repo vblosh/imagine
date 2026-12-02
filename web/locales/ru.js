@@ -432,6 +432,8 @@ export default {
     current_cover: 'Текущая обложка',
     album_cover_updated: 'Обложка альбома обновлена.',
     set_cover_failed: 'Не удалось установить обложку альбома',
+    tag_cover_updated: 'Обложка тега обновлена.',
+    set_tag_cover_failed: 'Не удалось установить обложку тега',
     move_btn: 'Переместить...',
     delete_from_catalog: 'Удалить из каталога',
 

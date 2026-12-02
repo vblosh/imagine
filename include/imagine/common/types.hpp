@@ -128,6 +128,7 @@ struct Tag {
     std::optional<TagId> parent_id{std::nullopt};
     int64_t media_count{0};
     std::optional<MediaId> cover_media_id{std::nullopt};
+    std::optional<MediaId> explicit_cover_media_id{std::nullopt};
     std::string cover_hash;
     std::optional<int64_t> first_date{std::nullopt};
     std::optional<int64_t> last_date{std::nullopt};

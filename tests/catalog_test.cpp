@@ -60,6 +60,7 @@ TEST_F(CatalogClassTest, OperationsWhenClosedReturnError) {
     EXPECT_FALSE(cat.addTag(1, "tag", "category").isOk());
     EXPECT_FALSE(cat.addTag(1, 10).isOk());
     EXPECT_FALSE(cat.removeTag(1, 10).isOk());
+    EXPECT_FALSE(cat.setTagCover(10, 1).isOk());
     EXPECT_FALSE(cat.deleteTag(10).isOk());
     EXPECT_FALSE(cat.createOrGetTag("tag", "cat").isOk());
     EXPECT_FALSE(cat.getTags().isOk());
@@ -120,11 +121,12 @@ TEST_F(CatalogClassTest, OpenLifecycleAndFullOperations) {
     EXPECT_EQ(byHash.value().id, mid);
 
     // Tagging operations
-    auto tagIdRes = cat.createOrGetTag("Mountain", "nature");
+    auto tagIdRes = cat.createOrGetTag("Mountain", "places");
     ASSERT_TRUE(tagIdRes.isOk());
     TagId tid = tagIdRes.value();
 
     EXPECT_TRUE(cat.addTag(mid, tid).isOk());
+    EXPECT_TRUE(cat.setTagCover(tid, mid).isOk());
 
     auto tagsForMedia = cat.getTagsForMedia(mid);
     ASSERT_TRUE(tagsForMedia.isOk());

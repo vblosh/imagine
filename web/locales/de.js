@@ -432,6 +432,8 @@ export default {
     current_cover: 'Aktuelles Titelbild',
     album_cover_updated: 'Album-Titelbild aktualisiert.',
     set_cover_failed: 'Album-Titelbild konnte nicht festgelegt werden',
+    tag_cover_updated: 'Titelbild des Tags aktualisiert.',
+    set_tag_cover_failed: 'Titelbild des Tags konnte nicht festgelegt werden',
     move_btn: 'Verschieben...',
     delete_from_catalog: 'Aus Katalog löschen',
 

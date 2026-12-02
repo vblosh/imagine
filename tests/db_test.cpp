@@ -889,8 +889,140 @@ TEST_F(CatalogDbTest, GetAllTagsPhotoCoverPriority) {
     EXPECT_EQ(*concertIt->last_date, 3000);
 }
 
+TEST_F(CatalogDbTest, ExplicitTagCoversRequireAnAssignedPhotoAndFallBackWhenRemoved) {
+    auto addMedia = [&](const std::string& path, const std::string& type, int64_t date) {
+        MediaItem item;
+        item.file_path = path;
+        item.file_name = path;
+        item.content_hash = path;
+        item.media_type = type;
+        item.date_taken = date;
+        return db.insertMedia(item).value();
+    };
+    const auto older = addMedia("older.jpg", "photo", 1000);
+    const auto newer = addMedia("newer.jpg", "photo", 2000);
+    const auto video = addMedia("video.mp4", "video", 3000);
+    const auto outsider = addMedia("outsider.jpg", "photo", 4000);
+    const auto event = db.createOrGetTag("Conference", "events").value();
+    const auto person = db.createOrGetTag("Ada", "people").value();
+    const auto place = db.createOrGetTag("Berlin", "Places").value();
+    const auto keyword = db.createOrGetTag("Work", "keyword").value();
+    for (const auto tag : {event, person, place, keyword}) {
+        ASSERT_TRUE(db.addTagToMedia(older, tag).isOk());
+    }
+    ASSERT_TRUE(db.addTagToMedia(newer, event).isOk());
+    ASSERT_TRUE(db.addTagToMedia(video, event).isOk());
+
+    auto getTag = [&](TagId id) {
+        const auto tags = db.getAllTags().value();
+        const auto match = std::find_if(tags.begin(), tags.end(), [id](const Tag& tag) { return tag.id == id; });
+        return match == tags.end() ? Tag{} : *match;
+    };
+    auto fallback = getTag(event);
+    EXPECT_EQ(fallback.cover_media_id, newer);
+    EXPECT_FALSE(fallback.explicit_cover_media_id.has_value());
+
+    ASSERT_TRUE(db.setTagCover(event, older).isOk());
+    ASSERT_TRUE(db.setTagCover(person, older).isOk());
+    ASSERT_TRUE(db.setTagCover(place, older).isOk());
+    EXPECT_EQ(db.setTagCover(keyword, older).code(), StatusCode::InvalidArgument);
+    EXPECT_EQ(db.setTagCover(event, outsider).code(), StatusCode::InvalidArgument);
+    EXPECT_EQ(db.setTagCover(event, video).code(), StatusCode::InvalidArgument);
+    EXPECT_EQ(db.setTagCover(event, outsider + 1).code(), StatusCode::NotFound);
+    EXPECT_EQ(db.setTagCover(keyword + 1, older).code(), StatusCode::NotFound);
+    ASSERT_FALSE(db.connection().execute("UPDATE tag_covers SET media_id = " + std::to_string(outsider) +
+                                         " WHERE tag_id = " + std::to_string(event) + ";").isOk());
+
+    auto selected = getTag(event);
+    EXPECT_EQ(selected.cover_media_id, older);
+    EXPECT_EQ(selected.explicit_cover_media_id, older);
+    EXPECT_EQ(selected.cover_hash, "older.jpg");
+    EXPECT_EQ(selected.media_count, 3);
+    EXPECT_EQ(selected.first_date, 1000);
+    EXPECT_EQ(selected.last_date, 3000);
+    nlohmann::json tagJson = selected;
+    EXPECT_EQ(tagJson.at("explicit_cover_media_id"), older);
+    EXPECT_EQ(tagJson.get<Tag>().explicit_cover_media_id, older);
+    tagJson.erase("explicit_cover_media_id");
+    EXPECT_FALSE(tagJson.get<Tag>().explicit_cover_media_id.has_value());
+
+    ASSERT_TRUE(db.setTagCover(event, newer).isOk());
+    EXPECT_EQ(getTag(event).explicit_cover_media_id, newer);
+    ASSERT_TRUE(db.setTagCover(event, older).isOk());
+    ASSERT_TRUE(db.removeTagFromMedia(older, event).isOk());
+    EXPECT_FALSE(getTag(event).explicit_cover_media_id.has_value());
+    EXPECT_EQ(getTag(event).cover_media_id, newer);
+    EXPECT_EQ(getTag(event).cover_hash, "newer.jpg");
+    EXPECT_EQ(getTag(person).explicit_cover_media_id, older);
+    ASSERT_TRUE(db.deleteMedia(older).isOk());
+    EXPECT_FALSE(getTag(person).explicit_cover_media_id.has_value());
+    EXPECT_FALSE(getTag(place).cover_media_id.has_value());
+
+    ASSERT_TRUE(db.setTagCover(event, newer).isOk());
+    auto changed = db.getMediaById(newer).value();
+    changed.media_type = "video";
+    ASSERT_TRUE(db.updateMedia(changed).isOk());
+    EXPECT_FALSE(getTag(event).explicit_cover_media_id.has_value());
+    EXPECT_EQ(getTag(event).cover_media_id, video);
+}
+
+TEST(CatalogDbMigrationTest, PersistedV9CatalogPreservesAutomaticCoversAndStoresExplicitCovers) {
+    const auto path = std::filesystem::temp_directory_path() /
+        ("imagine_catalog_v9_upgrade_" + std::to_string(
+            std::chrono::system_clock::now().time_since_epoch().count()) + ".db");
+    TagId event = 0;
+    MediaId older = 0;
+    MediaId newer = 0;
+    {
+        CatalogDb initial;
+        ASSERT_TRUE(initial.open(path.string()).isOk());
+        event = initial.createOrGetTag("Conference", "events").value();
+        MediaItem photo;
+        photo.file_path = "older.jpg";
+        photo.file_name = "older.jpg";
+        photo.content_hash = "older";
+        photo.date_taken = 1000;
+        older = initial.insertMedia(photo).value();
+        photo.file_path = "newer.jpg";
+        photo.file_name = "newer.jpg";
+        photo.content_hash = "newer";
+        photo.date_taken = 2000;
+        newer = initial.insertMedia(photo).value();
+        ASSERT_TRUE(initial.addTagToMedia(older, event).isOk());
+        ASSERT_TRUE(initial.addTagToMedia(newer, event).isOk());
+        ASSERT_TRUE(initial.connection().execute(R"SQL(
+            DROP TRIGGER clear_tag_covers_for_non_photo;
+            DROP TABLE tag_covers;
+            DELETE FROM schema_version WHERE version = 10;
+        )SQL").isOk());
+    }
+    {
+        CatalogDb upgraded;
+        ASSERT_TRUE(upgraded.open(path.string()).isOk());
+        EXPECT_EQ(Schema::getCurrentVersion(upgraded.connection()).value(), Schema::CurrentVersion);
+        const auto tags = upgraded.getAllTags().value();
+        ASSERT_EQ(tags.size(), 1u);
+        EXPECT_EQ(tags.front().cover_media_id, newer);
+        EXPECT_FALSE(tags.front().explicit_cover_media_id.has_value());
+        ASSERT_TRUE(upgraded.setTagCover(event, older).isOk());
+    }
+    {
+        CatalogDb reopened;
+        ASSERT_TRUE(reopened.open(path.string()).isOk());
+        const auto tags = reopened.getAllTags().value();
+        ASSERT_EQ(tags.size(), 1u);
+        EXPECT_EQ(tags.front().cover_media_id, older);
+        EXPECT_EQ(tags.front().explicit_cover_media_id, older);
+        EXPECT_EQ(tags.front().cover_hash, "older");
+    }
+    std::error_code ec;
+    std::filesystem::remove(path, ec);
+    std::filesystem::remove(path.string() + "-wal", ec);
+    std::filesystem::remove(path.string() + "-shm", ec);
+}
+
 TEST_F(CatalogDbTest, MigrationV9AndDuplicateDismissals) {
-    EXPECT_EQ(Schema::CurrentVersion, 9);
+    EXPECT_GE(Schema::CurrentVersion, 9);
 
     MediaItem itemA;
     itemA.file_path = "dup/item_a.jpg";
@@ -1061,7 +1193,7 @@ TEST_F(CatalogDbTest, MergeMediaMetadataAndCovers) {
 
     // 2. Tags setup
     auto tagVacation = db.createOrGetTag("Vacation", "keyword").value();
-    auto tagPeople = db.createOrGetTag("People", "keyword").value();
+    auto tagPeople = db.createOrGetTag("People", "people").value();
     // Keeper has tagVacation (provenance: auto, manual=0)
     ASSERT_TRUE(db.addTagToMedia(keeperId, tagVacation).isOk());
     ASSERT_TRUE(db.connection().execute(
@@ -1070,6 +1202,7 @@ TEST_F(CatalogDbTest, MergeMediaMetadataAndCovers) {
     // Source has tagVacation (provenance: manual=1) and tagPeople (provenance: auto, manual=0)
     ASSERT_TRUE(db.addTagToMedia(sourceId, tagVacation).isOk());
     ASSERT_TRUE(db.addTagToMedia(sourceId, tagPeople).isOk());
+    ASSERT_TRUE(db.setTagCover(tagPeople, sourceId).isOk());
     ASSERT_TRUE(db.connection().execute(
         "UPDATE media_tag_provenance SET manual = 0 WHERE media_id = " +
         std::to_string(sourceId) + " AND tag_id = " + std::to_string(tagPeople) + ";").isOk());
@@ -1129,6 +1262,12 @@ TEST_F(CatalogDbTest, MergeMediaMetadataAndCovers) {
     EXPECT_EQ(checkProv(keeperId, tagVacation), 1);
     // tagPeople: keeper was absent, source was manual=0 -> inherited as 0
     EXPECT_EQ(checkProv(keeperId, tagPeople), 0);
+    const auto mergedTags = db.getAllTags().value();
+    const auto peopleTag = std::find_if(mergedTags.begin(), mergedTags.end(),
+                                        [tagPeople](const Tag& tag) { return tag.id == tagPeople; });
+    ASSERT_NE(peopleTag, mergedTags.end());
+    EXPECT_EQ(peopleTag->explicit_cover_media_id, keeperId);
+    EXPECT_EQ(peopleTag->cover_media_id, keeperId);
 
     // 7. Verify album 1 membership (update-in-place)
     auto album1Media = db.getMediaInAlbum(album1).value();
@@ -1213,8 +1352,9 @@ TEST_F(CatalogDbTest, MergeMediaMetadataRollbackOnMidMergeFailure) {
     source.caption = "Source Caption";
     auto sourceId = db.insertMedia(source).value();
 
-    auto tagSource = db.createOrGetTag("RollbackTag", "keyword").value();
+    auto tagSource = db.createOrGetTag("RollbackTag", "events").value();
     ASSERT_TRUE(db.addTagToMedia(sourceId, tagSource).isOk());
+    ASSERT_TRUE(db.setTagCover(tagSource, sourceId).isOk());
 
     auto album = db.createAlbum("Rollback Album").value();
     ASSERT_TRUE(db.addMediaToAlbum(album, sourceId, 0).isOk());
@@ -1238,6 +1378,7 @@ TEST_F(CatalogDbTest, MergeMediaMetadataRollbackOnMidMergeFailure) {
     // Keeper must not have the tag from source
     auto keeperTags = db.getTagsForMedia(keeperId).value();
     EXPECT_TRUE(keeperTags.empty());
+    EXPECT_EQ(db.getAllTags().value().front().explicit_cover_media_id, sourceId);
 
     // Album cover must still be sourceId
     auto albumObj = db.getAlbumById(album).value();

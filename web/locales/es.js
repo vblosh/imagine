@@ -432,6 +432,8 @@ export default {
     current_cover: 'Portada actual',
     album_cover_updated: 'Portada del álbum actualizada.',
     set_cover_failed: 'No se pudo establecer la portada del álbum',
+    tag_cover_updated: 'Portada de la etiqueta actualizada.',
+    set_tag_cover_failed: 'No se pudo establecer la portada de la etiqueta',
     move_btn: 'Mover...',
     delete_from_catalog: 'Eliminar del catálogo',
 

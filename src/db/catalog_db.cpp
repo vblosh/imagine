@@ -1062,7 +1062,7 @@ Result<std::vector<Tag>> CatalogDb::getAllTags() {
             WHERE p.source = 'clip'
             GROUP BY p.tag_id
         ),
-        tag_covers AS (
+        automatic_tag_covers AS (
             SELECT t.id AS tag_id,
                    (SELECT mt2.media_id
                     FROM media_tags mt2
@@ -1076,16 +1076,18 @@ Result<std::vector<Tag>> CatalogDb::getAllTags() {
         )
         SELECT t.id, t.name, t.category, t.parent_id,
                COALESCE(ts.media_count, 0) AS media_count,
-               tc.cover_media_id,
+               COALESCE(explicit_cover.media_id, automatic_cover.cover_media_id),
                cov.content_hash AS cover_hash,
                ts.first_date,
                ts.last_date,
-               COALESCE(ai.ai_count, 0) AS ai_count
+               COALESCE(ai.ai_count, 0) AS ai_count,
+               explicit_cover.media_id
         FROM tags t
         LEFT JOIN tag_stats ts ON t.id = ts.tag_id
         LEFT JOIN tag_ai_stats ai ON t.id = ai.tag_id
-        LEFT JOIN tag_covers tc ON t.id = tc.tag_id
-        LEFT JOIN media_items cov ON tc.cover_media_id = cov.id
+        LEFT JOIN tag_covers explicit_cover ON t.id = explicit_cover.tag_id
+        LEFT JOIN automatic_tag_covers automatic_cover ON t.id = automatic_cover.tag_id
+        LEFT JOIN media_items cov ON cov.id = COALESCE(explicit_cover.media_id, automatic_cover.cover_media_id)
         ORDER BY t.category ASC, t.name ASC;
     )SQL";
 
@@ -1117,6 +1119,9 @@ Result<std::vector<Tag>> CatalogDb::getAllTags() {
             t.last_date = stmt.getInt64(8);
         }
         t.ai_count = stmt.getInt64(9);
+        if (!stmt.isNull(10)) {
+            t.explicit_cover_media_id = stmt.getInt64(10);
+        }
         tags.push_back(std::move(t));
     }
     if (stepRes == StepResult::Error) {
@@ -1307,6 +1312,61 @@ Status CatalogDb::removeTagFromMedia(MediaId mediaId, TagId tagId) {
     return tx.commit();
 }
 
+Status CatalogDb::setTagCover(TagId tagId, MediaId mediaId) {
+    std::lock_guard<std::recursive_mutex> lock(mutex_);
+    Transaction tx(conn_);
+    if (!tx.isActive()) {
+        return Status::databaseError("Failed to start transaction: " + conn_.lastErrorMessage());
+    }
+
+    {
+        auto candidateRes = conn_.prepare(R"SQL(
+            SELECT LOWER(t.category), m.id, mt.media_id, m.media_type
+            FROM tags t
+            LEFT JOIN media_items m ON m.id = ?
+            LEFT JOIN media_tags mt ON mt.tag_id = t.id AND mt.media_id = m.id
+            WHERE t.id = ?;
+        )SQL");
+        if (!candidateRes.isOk()) return candidateRes.status();
+        auto candidate = std::move(candidateRes.value());
+        candidate.bind(1, mediaId);
+        candidate.bind(2, tagId);
+        const auto step = candidate.step();
+        if (step == StepResult::Error) {
+            return Status::databaseError("Failed to check tag cover: " + conn_.lastErrorMessage());
+        }
+        if (step == StepResult::Done) {
+            return Status::notFound("Tag not found: " + std::to_string(tagId));
+        }
+        const auto category = candidate.getString(0);
+        if (category != "people" && category != "places" && category != "events") {
+            return Status::invalidArgument("Tag covers are available for People, Places and Events");
+        }
+        if (candidate.isNull(1)) {
+            return Status::notFound("Media item not found: " + std::to_string(mediaId));
+        }
+        if (candidate.isNull(2)) {
+            return Status::invalidArgument("The cover photo must be assigned to the tag");
+        }
+        if (candidate.getString(3) != "photo") {
+            return Status::invalidArgument("Only photos can be selected as tag covers");
+        }
+    }
+
+    auto coverRes = conn_.prepare(R"SQL(
+        INSERT INTO tag_covers (tag_id, media_id) VALUES (?, ?)
+        ON CONFLICT(tag_id) DO UPDATE SET media_id = excluded.media_id;
+    )SQL");
+    if (!coverRes.isOk()) return coverRes.status();
+    auto cover = std::move(coverRes.value());
+    cover.bind(1, tagId);
+    cover.bind(2, mediaId);
+    if (cover.step() != StepResult::Done) {
+        return Status::databaseError("Failed to set tag cover: " + conn_.lastErrorMessage());
+    }
+    return tx.commit();
+}
+
 static Status invalidateFaceAnalysis(Connection& conn, MediaId mediaId) {
     auto facesRes = conn.prepare("DELETE FROM faces WHERE media_id=?;");
     if (!facesRes.isOk()) return facesRes.status();
@@ -1321,7 +1381,7 @@ static Status invalidateFaceAnalysis(Connection& conn, MediaId mediaId) {
     auto linkRes = conn.prepare(R"SQL(
         DELETE FROM media_tags
         WHERE media_id = ? AND tag_id IN (
-            SELECT tag_id FROM media_tag_provenance WHERE media_id = ? AND manual = 0
+            SELECT tag_id FROM media_tag_provenance WHERE media_id = ? AND manual = 0 AND source <> 'gps'
         );
     )SQL");
     if (!linkRes.isOk()) return linkRes.status();
@@ -1329,7 +1389,8 @@ static Status invalidateFaceAnalysis(Connection& conn, MediaId mediaId) {
     link.bind(1, mediaId); link.bind(2, mediaId);
     if (link.step() != StepResult::Done) return Status::databaseError("Failed to remove stale face people tag: " + conn.lastErrorMessage());
 
-    auto provenanceRes = conn.prepare("DELETE FROM media_tag_provenance WHERE media_id = ? AND manual = 0;");
+    auto provenanceRes = conn.prepare(
+        "DELETE FROM media_tag_provenance WHERE media_id = ? AND manual = 0 AND source <> 'gps';");
     if (!provenanceRes.isOk()) return provenanceRes.status();
     auto provenance = std::move(provenanceRes.value());
     provenance.bind(1, mediaId);
@@ -2636,6 +2697,17 @@ Status CatalogDb::mergeMediaMetadata(MediaId keeperId, MediaId sourceId) {
         prov.bind(2, sourceId);
         if (prov.step() != StepResult::Done) {
             return Status::databaseError("Failed to union tag provenance: " + conn_.lastErrorMessage());
+        }
+    }
+
+    if (keeper.media_type == "photo") {
+        auto coverRes = conn_.prepare("UPDATE tag_covers SET media_id = ? WHERE media_id = ?;");
+        if (!coverRes.isOk()) return coverRes.status();
+        auto cover = std::move(coverRes.value());
+        cover.bind(1, keeperId);
+        cover.bind(2, sourceId);
+        if (cover.step() != StepResult::Done) {
+            return Status::databaseError("Failed to re-point tag covers: " + conn_.lastErrorMessage());
         }
     }
 

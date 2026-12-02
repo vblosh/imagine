@@ -110,6 +110,11 @@ void to_json(nlohmann::json& j, const Tag& t) {
     } else {
         j["cover_media_id"] = nullptr;
     }
+    if (t.explicit_cover_media_id.has_value()) {
+        j["explicit_cover_media_id"] = *t.explicit_cover_media_id;
+    } else {
+        j["explicit_cover_media_id"] = nullptr;
+    }
     if (t.first_date.has_value()) {
         j["first_date"] = *t.first_date;
     } else {
@@ -139,6 +144,11 @@ void from_json(const nlohmann::json& j, Tag& t) {
         t.cover_media_id = j["cover_media_id"].get<MediaId>();
     } else {
         t.cover_media_id = std::nullopt;
+    }
+    if (j.contains("explicit_cover_media_id") && j["explicit_cover_media_id"].is_number_integer()) {
+        t.explicit_cover_media_id = j["explicit_cover_media_id"].get<MediaId>();
+    } else {
+        t.explicit_cover_media_id = std::nullopt;
     }
     if (j.contains("first_date") && j["first_date"].is_number_integer()) {
         t.first_date = j["first_date"].get<int64_t>();

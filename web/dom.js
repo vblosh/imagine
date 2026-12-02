@@ -150,6 +150,8 @@ export const dom = {
   inspectorSelection: document.getElementById('inspectorSelection'),
   inspectorImg: document.getElementById('inspectorImg'),
   openLoupeFromInspector: document.getElementById('openLoupeFromInspector'),
+  inspectorTagsSection: document.getElementById('inspectorTagsSection'),
+  inspectorAlbumsSection: document.getElementById('inspectorAlbumsSection'),
   inspectorAddToAlbumBtn: document.getElementById('inspectorAddToAlbumBtn'),
   inspectorRemoveFromAlbumBtn: document.getElementById('inspectorRemoveFromAlbumBtn'),
   inspectorSetAsCoverBtn: document.getElementById('inspectorSetAsCoverBtn'),

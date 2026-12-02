@@ -462,6 +462,33 @@ Status Schema::applyMigrationV9(Connection& conn) {
     return tx.commit();
 }
 
+Status Schema::applyMigrationV10(Connection& conn) {
+    Transaction tx(conn);
+    if (!tx.isActive()) {
+        return Status::databaseError("Failed to start schema migration: " + conn.lastErrorMessage());
+    }
+    Status s = conn.execute(R"SQL(
+        CREATE TABLE IF NOT EXISTS tag_covers (
+            tag_id INTEGER PRIMARY KEY,
+            media_id INTEGER NOT NULL,
+            FOREIGN KEY (media_id, tag_id) REFERENCES media_tags(media_id, tag_id) ON DELETE CASCADE
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_tag_covers_media ON tag_covers(media_id);
+
+        CREATE TRIGGER IF NOT EXISTS clear_tag_covers_for_non_photo
+        AFTER UPDATE OF media_type ON media_items
+        WHEN NEW.media_type IS NOT 'photo' AND OLD.media_type IS 'photo'
+        BEGIN
+            DELETE FROM tag_covers WHERE media_id = NEW.id;
+        END;
+
+        INSERT INTO schema_version (version) VALUES (10);
+    )SQL");
+    if (!s.isOk()) return s;
+    return tx.commit();
+}
+
 Status Schema::migrate(Connection& conn) {
     auto verResult = getCurrentVersion(conn);
     if (!verResult.isOk()) {
@@ -528,6 +555,12 @@ Status Schema::migrate(Connection& conn) {
         Status s = applyMigrationV9(conn);
         if (!s.isOk()) return s;
         current = 9;
+    }
+    if (current < 10) {
+        IMAGINE_LOG_INFO("Applying database migration v10...");
+        Status s = applyMigrationV10(conn);
+        if (!s.isOk()) return s;
+        current = 10;
     }
     conn.execute("CREATE INDEX IF NOT EXISTS idx_face_rejections_tag ON face_rejections(tag_id);");
     conn.execute("CREATE INDEX IF NOT EXISTS idx_face_job_media_media ON face_analysis_job_media(media_id);");

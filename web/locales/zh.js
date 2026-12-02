@@ -432,6 +432,8 @@ export default {
     current_cover: '当前封面',
     album_cover_updated: '相册封面已更新。',
     set_cover_failed: '设置相册封面失败',
+    tag_cover_updated: '标签封面已更新。',
+    set_tag_cover_failed: '设置标签封面失败',
     move_btn: '移动...',
     delete_from_catalog: '从目录中删除',
 

@@ -432,6 +432,8 @@ export default {
     current_cover: 'Current cover',
     album_cover_updated: 'Album cover updated.',
     set_cover_failed: 'Failed to set album cover',
+    tag_cover_updated: 'Tag cover updated.',
+    set_tag_cover_failed: 'Failed to set tag cover',
     move_btn: 'Move...',
     delete_from_catalog: 'Delete from Catalog',
 
