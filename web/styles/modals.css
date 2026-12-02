@@ -197,6 +197,10 @@
   overscroll-behavior: contain;
 }
 
+#newTagModal [hidden] {
+  display: none;
+}
+
 /* Target Photo Banner */
 .tag-modal-target-card {
   display: flex;

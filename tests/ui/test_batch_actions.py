@@ -4,7 +4,9 @@ Deterministic UI tests for Batch Actions.
 
 import os
 import re
+import sqlite3
 import subprocess
+from contextlib import closing
 from datetime import datetime, timezone
 
 import pytest
@@ -198,6 +200,131 @@ def test_batch_remove_tag_uses_selected_tag_union(server, page: Page):
     expect(page.locator("#inspectorTags")).not_to_contain_text("Alps")
     sunset.click()
     expect(page.locator("#inspectorTags")).to_contain_text("Sunset")
+
+
+def test_batch_clear_gps_preserves_manual_places_and_unselected_photo(server, page: Page):
+    base_url = server["url"]
+    items = {item["file_name"]: item["id"] for item in server["env"]["items"]}
+    mountain_id, sunset_id, beach_id = (items[name] for name in ("mountain.bmp", "sunset.bmp", "beach.bmp"))
+    derived_place = "GPS-derived place"
+    with closing(sqlite3.connect(server["env"]["db_path"])) as db, db:
+        tag_id = db.execute("INSERT INTO tags (name, category) VALUES (?, 'places')", (derived_place,)).lastrowid
+        db.execute("INSERT INTO media_tags (media_id, tag_id) VALUES (?, ?)", (mountain_id, tag_id))
+        db.execute(
+            "INSERT INTO media_tag_provenance (media_id, tag_id, manual, source) VALUES (?, ?, 0, 'gps')",
+            (mountain_id, tag_id),
+        )
+
+    def exif(media_id):
+        return page.request.get(f"{base_url}/api/media/{media_id}").json()["exif"]
+
+    assert exif(mountain_id)["altitude"] == 1500
+    assert exif(sunset_id)["has_gps"] is False
+    beach_exif = exif(beach_id)
+    page.goto(base_url)
+    page.locator("#viewMapBtn").click()
+    expect(page.locator("#mapPhotoCount")).to_have_text("2")
+    page.locator("#viewGridBtn").click()
+
+    mountain = page.locator(".photo-card", has_text="mountain.bmp")
+    sunset = page.locator(".photo-card", has_text="sunset.bmp")
+    mountain.click()
+    expect(page.locator("#inspectorTags")).to_contain_text(derived_place)
+    sunset.click(modifiers=["Control"])
+    page.locator("#batchRemoveTagBtn").click()
+    modal = page.locator("#newTagModal")
+    modal.get_by_label("Action").select_option(label="Clear GPS")
+    expect(page.locator("#batchRemoveGpsDescription")).to_be_visible()
+    with page.expect_response("**/api/media/batch-gps") as save:
+        modal.get_by_role("button", name="Clear GPS", exact=True).click()
+    response = save.value
+    assert response.ok
+    body = response.request.post_data_json
+    assert body["has_gps"] is False
+    assert sorted(body["ids"]) == sorted([mountain_id, sunset_id])
+    assert response.json()["updated_count"] == 2
+    expect(modal).to_be_hidden()
+    expect(page.locator(".toast-success")).to_contain_text("GPS clearing applied to photos: 2.")
+
+    for media_id in (mountain_id, sunset_id):
+        cleared = exif(media_id)
+        assert cleared["has_gps"] is False
+        assert (cleared["latitude"], cleared["longitude"], cleared["altitude"]) == (0, 0, 0)
+    assert exif(beach_id) == beach_exif
+
+    mountain.click()
+    expect(page.locator("#inspectorTags")).to_contain_text("Alps")
+    expect(page.locator("#inspectorTags")).not_to_contain_text(derived_place)
+    page.locator("#viewMapBtn").click()
+    expect(page.locator("#mapPhotoCount")).to_have_text("1")
+    expect(page.locator(".custom-photo-pin img")).to_have_attribute("alt", "beach.bmp")
+
+
+def test_batch_remove_face_shows_empty_state_for_unnamed_detections(server, page: Page):
+    page.goto(server["url"])
+    page.locator(".photo-card", has_text="mountain.bmp").click()
+    page.locator(".photo-card", has_text="sunset.bmp").click(modifiers=["Control"])
+    page.locator("#batchRemoveTagBtn").click()
+    modal = page.locator("#newTagModal")
+    page.route("**/api/faces/media/*", lambda route: route.fulfill(json={"faces": [
+        {"id": 42, "person_tag_id": None, "suggestions": [{"tag_id": 7, "name": "Suggested Name"}]},
+    ]}))
+
+    modal.get_by_label("Action").select_option("face")
+    expect(modal.get_by_role("status")).to_have_text("No named faces in the selected photos.")
+    person = modal.get_by_label("Person", exact=True)
+    expect(person).to_be_disabled()
+    expect(person.locator("option")).to_have_text(["Select a person"])
+    expect(modal.get_by_role("button", name="Remove Face Name", exact=True)).to_be_disabled()
+    expect(modal.get_by_role("button", name="Retry", exact=True)).to_be_hidden()
+
+
+def test_batch_remove_face_retries_full_selection_after_discovery_error(server, page: Page):
+    page.goto(server["url"])
+    mountain = page.locator(".photo-card", has_text="mountain.bmp")
+    sunset = page.locator(".photo-card", has_text="sunset.bmp")
+    mountain_id = int(mountain.get_attribute("data-id"))
+    sunset_id = int(sunset.get_attribute("data-id"))
+    mountain.click()
+    sunset.click(modifiers=["Control"])
+    page.locator("#batchRemoveTagBtn").click()
+    modal = page.locator("#newTagModal")
+    reads = []
+    fail_sunset = True
+
+    def respond_to_faces(route):
+        media_id = int(route.request.url.rsplit("/", 1)[-1])
+        reads.append(media_id)
+        if media_id == sunset_id and fail_sunset:
+            route.fulfill(status=503, json={"error": "Temporarily unavailable"})
+            return
+        faces = [{"id": 42, "revision": 1, "person_tag_id": 7, "person_name": "Confirmed Name"}]
+        route.fulfill(json={"faces": faces if media_id == mountain_id else []})
+
+    page.route("**/api/faces/media/*", respond_to_faces)
+    modal.get_by_label("Action").select_option("face")
+    expect(modal.get_by_role("status")).to_have_text(
+        "Could not load named faces. Photos affected: 1. Retry to load the full selection."
+    )
+    person = modal.get_by_label("Person", exact=True)
+    submit = modal.get_by_role("button", name="Remove Face Name", exact=True)
+    retry = modal.get_by_role("button", name="Retry", exact=True)
+    expect(person).to_be_disabled()
+    expect(person.locator("option")).to_have_text(["Select a person"])
+    expect(submit).to_be_disabled()
+    expect(retry).to_be_visible()
+    assert sorted(reads) == sorted([mountain_id, sunset_id])
+
+    reads.clear()
+    fail_sunset = False
+    retry.click()
+    expect(person.locator("option")).to_have_text(["Select a person", "Confirmed Name"])
+    expect(retry).to_be_hidden()
+    expect(modal.get_by_role("status")).to_be_hidden()
+    assert sorted(reads) == sorted([mountain_id, sunset_id])
+    expect(submit).to_be_disabled()
+    person.select_option(label="Confirmed Name")
+    expect(submit).to_be_enabled()
 
 
 def test_batch_operations_single_http_call(server, page: Page):

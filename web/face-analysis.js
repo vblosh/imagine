@@ -1857,16 +1857,26 @@ async function refreshAfterFaceChanges(updatedFaces, { refreshCurrentInspector =
   } catch (_) {
     // Metadata/media refresh is best-effort; keep face review available if it fails.
   } finally {
-    await updatePeopleReviewCount();
+    await refreshFaceViews(affectedIds, { refreshCurrentInspector, refreshLoupe });
+  }
+}
+
+async function refreshFaceViews(affectedIds, { refreshCurrentInspector = false, refreshLoupe = false } = {}) {
+  await updatePeopleReviewCount();
   populateFaceGridPeople();
   populateFaceGridConfirmedPeople();
-    if (currentInspectorMediaId && (refreshCurrentInspector || affectedIds.has(currentInspectorMediaId))) {
-      await refreshInspectorFaces(currentInspectorMediaId, { force: true });
-    }
-    if (refreshLoupe && state.loupeIndex >= 0) {
-      await refreshLoupeFaces(state.mediaItems[state.loupeIndex]?.id);
-    }
+  if (currentInspectorMediaId && (refreshCurrentInspector || affectedIds.has(currentInspectorMediaId))) {
+    await refreshInspectorFaces(currentInspectorMediaId, { force: true });
   }
+  if (refreshLoupe && state.loupeIndex >= 0) {
+    await refreshLoupeFaces(state.mediaItems[state.loupeIndex]?.id);
+  }
+}
+
+export async function refreshBulkFaceViews(mediaIds) {
+  if (!mediaIds.length) return;
+  await refreshFaceViews(new Set(mediaIds), { refreshLoupe: true });
+  await refreshOpenFaceGrid();
 }
 
 async function refreshOpenFaceGrid() {

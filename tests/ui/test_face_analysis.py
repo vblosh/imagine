@@ -76,7 +76,7 @@ def _seed_review_face(server, file_name="mountain.bmp"):
         assert media and tag
         media_id, content_hash, width, height = media
         now = int(time.time())
-        conn.execute("""INSERT INTO face_media_analysis
+        conn.execute("""INSERT OR IGNORE INTO face_media_analysis
             (media_id,state,error,source_hash,width,height,analyzed_at)
             VALUES(?, 'complete', '', ?, ?, ?, ?)""",
                      (media_id, content_hash, width, height, now))
@@ -378,6 +378,73 @@ def test_inspector_dismissed_status_does_not_open_name_editor(server, page: Page
     card.get_by_role("button", name="Clear identity").click()
     expect(card.get_by_role("button", name="Unnamed")).to_be_visible()
     expect(dismissed).to_be_visible()
+
+
+def test_bulk_remove_face_name_preserves_manual_tags_and_newer_identity(server, page: Page):
+    mountain_id, alice_id, mountain_alice = _seed_review_face(server)
+    _, _, stale_face = _seed_review_face(server)
+    _, _, mountain_bob = _seed_review_face(server)
+    birthday_id, _, birthday_alice = _seed_review_face(server, "birthday.bmp")
+    _, _, dismissed_alice = _seed_review_face(server, "birthday.bmp")
+    _, _, unselected_alice = _seed_review_face(server, "portrait.bmp")
+    _, _, unselected_person = _seed_review_face(server, "portrait.bmp")
+    api_url = server["url"]
+
+    def set_identity(face_id, revision, **identity):
+        response = page.request.post(f"{api_url}/api/faces/{face_id}/identity", data={"revision": revision, **identity})
+        assert response.ok, response.text()
+        return response.json()
+
+    assert page.request.post(f"{api_url}/api/media/{birthday_id}/tags",
+                             data={"name": "Alice", "category": "people"}).ok
+    alice_faces = [mountain_alice, stale_face, birthday_alice, dismissed_alice]
+    revisions = {face_id: set_identity(face_id, 1, tag_id=alice_id)["revision"] for face_id in alice_faces}
+    set_identity(unselected_alice, 1, tag_id=alice_id)
+    set_identity(unselected_person, 1, name="Unselected Person")
+    bob_id = set_identity(mountain_bob, 1, name="Bob")["person_tag_id"]
+    dismissal = page.request.post(f"{api_url}/api/faces/{dismissed_alice}/dismiss",
+                                  data={"revision": revisions[dismissed_alice], "dismissed": True})
+    assert dismissal.ok, dismissal.text()
+    revisions[dismissed_alice] = dismissal.json()["revision"]
+
+    page.goto(api_url)
+    page.locator(f'.photo-card[data-id="{mountain_id}"]').click()
+    page.locator(f'.photo-card[data-id="{birthday_id}"]').click(modifiers=["Control"])
+    page.locator("#batchRemoveTagBtn").click()
+    page.locator("#batchRemoveAction").select_option("face")
+    people = page.locator("#removeFacePersonSelect")
+    expect(people.locator("option")).to_have_text(["Select a person", "Alice", "Bob"])
+    people.select_option(str(alice_id))
+
+    # A second client reassigns one of the matched faces after selection.
+    set_identity(stale_face, revisions[stale_face], tag_id=bob_id)
+    with page.expect_response("**/api/faces/batch") as batch:
+        page.locator("#createTagSubmitBtn").click()
+    assert batch.value.ok
+    payload = batch.value.request.post_data_json
+    assert payload["action"] == "identity" and payload["tag_id"] is None
+    assert {face["id"]: face["revision"] for face in payload["faces"]} == revisions
+    result = batch.value.json()
+    cleared = {mountain_alice, birthday_alice, dismissed_alice}
+    assert {face["id"] for face in result["updated"]} == cleared
+    assert [(face["id"], face["status"]) for face in result["failed"]] == [(stale_face, 409)]
+    expect(page.locator(".toast-warning")).to_have_text(
+        "Face names cleared: 3. Failed: 1. Unconfirmed: 0. Not attempted: 0."
+    )
+    expect(page.locator("#newTagModal")).to_be_hidden()
+
+    for face_id in cleared:
+        face = page.request.get(f"{api_url}/api/faces/{face_id}").json()
+        assert face["person_tag_id"] is None
+        assert face["dismissed"] == (face_id == dismissed_alice)
+    for face_id, name in [(stale_face, "Bob"), (mountain_bob, "Bob"),
+                          (unselected_alice, "Alice"), (unselected_person, "Unselected Person")]:
+        assert page.request.get(f"{api_url}/api/faces/{face_id}").json()["person_name"] == name
+
+    mountain = page.request.get(f"{api_url}/api/media/{mountain_id}").json()
+    birthday = page.request.get(f"{api_url}/api/media/{birthday_id}").json()
+    assert {tag["name"] for tag in mountain["tags"] if tag["category"] == "people"} == {"Bob"}
+    assert {tag["name"] for tag in birthday["tags"] if tag["category"] == "people"} == {"Alice"}
 
 
 def test_inspector_faces_last_and_clear_identity_with_visible_conflict(server, page: Page):

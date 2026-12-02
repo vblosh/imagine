@@ -181,6 +181,9 @@ import {
   openTagModal,
   openRemoveTagModal,
   closeTagModal,
+  loadBulkRemovePeople,
+  updateBulkRemoveAction,
+  updateRemoveTagSubmitState,
   setModalCategory,
   renderModalSearchHelp,
   submitCreateTag,
@@ -1748,13 +1751,10 @@ export function setupEventListeners() {
     });
   }
 
-  if (dom.removeTagSelect) {
-    dom.removeTagSelect.addEventListener('change', () => {
-      if (dom.createTagSubmitBtn) {
-        dom.createTagSubmitBtn.disabled = !dom.removeTagSelect.value;
-      }
-    });
-  }
+  dom.batchRemoveAction?.addEventListener('change', updateBulkRemoveAction);
+  dom.batchRemoveRetryBtn?.addEventListener('click', loadBulkRemovePeople);
+  dom.removeTagSelect?.addEventListener('change', updateRemoveTagSubmitState);
+  dom.removeFacePersonSelect?.addEventListener('change', updateRemoveTagSubmitState);
 
   if (dom.tagNameInput) {
     dom.tagNameInput.addEventListener('input', () => {

@@ -1346,7 +1346,7 @@
     </div>
 
     <!-- Add / Create Tag Modal Dialog -->
-    <div class="modal" id="newTagModal" style="display: none;" role="dialog" aria-modal="true" aria-labelledby="tagModalHeading">
+    <div class="modal" id="newTagModal" style="display: none;" role="dialog" aria-modal="true" aria-labelledby="tagModalHeading" tabindex="-1">
       <div class="modal-backdrop" id="newTagBackdrop"></div>
       <div class="modal-dialog tag-modal-dialog">
         <div class="modal-header">
@@ -1399,6 +1399,15 @@
             </div>
           </div>
 
+          <div class="form-group" id="batchRemoveActionGroup" hidden>
+            <label for="batchRemoveAction" class="tag-modal-label" data-i18n="batch_remove_action">Action</label>
+            <select id="batchRemoveAction" class="form-control">
+              <option value="tag" data-i18n="remove_tag">Remove Tag</option>
+              <option value="face" data-i18n="batch_remove_face">Remove Face Name</option>
+              <option value="gps" data-i18n="batch_remove_gps">Clear GPS</option>
+            </select>
+          </div>
+
           <div class="form-group" id="removeTagSelectGroup" style="display: none;">
             <div class="tag-modal-label-row">
               <label for="removeTagSelect" class="tag-modal-label" data-i18n="remove_tag_label">Tag to remove:</label>
@@ -1408,8 +1417,18 @@
             </select>
           </div>
 
+          <div class="form-group" id="removeFacePersonGroup" hidden>
+            <label for="removeFacePersonSelect" class="tag-modal-label" data-i18n="batch_remove_person">Person</label>
+            <select id="removeFacePersonSelect" class="form-control" disabled>
+              <option value="" data-i18n="batch_remove_person_placeholder">Select a person</option>
+            </select>
+          </div>
+          <p id="batchRemoveGpsDescription" data-i18n="batch_remove_gps_description" hidden>Clears GPS coordinates from the selected photos in the catalog.</p>
+          <p id="batchRemoveStatus" role="status" aria-atomic="true" hidden></p>
+          <button type="button" class="btn btn-secondary btn-sm" id="batchRemoveRetryBtn" data-i18n="retry" hidden>Retry</button>
+
           <!-- Choose Category: People, Events, Places, Keyword -->
-          <div class="form-group">
+          <div class="form-group" id="tagCategoryGroup">
             <div class="tag-modal-label-row">
               <label for="tagCategorySelect" class="tag-modal-label" data-i18n="category_label">Category:</label>
               <span class="tag-modal-label-hint" data-i18n="category_hint">Choose People, Events, Places, or Keywords</span>

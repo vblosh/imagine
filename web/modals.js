@@ -21,7 +21,8 @@ import { loadMetadata, loadMedia, updateBatchBar, batchUpdateDates, expandTagCat
 import { updateInspector } from './inspector.js';
 import { t } from './i18n.js';
 import { checkSemanticStatus } from './semantic-status.js';
-import { refreshFaceStatus } from './face-analysis.js';
+import { refreshBulkFaceViews, refreshFaceStatus } from './face-analysis.js';
+import { clearBulkFaceIdentities, clearBulkGps, loadBulkNamedFaces } from './bulk-removal.js';
 
 let modalLoupeDeleteHandler = null;
 export function setModalLoupeDeleteHandler(fn) {
@@ -31,9 +32,13 @@ export function setModalLoupeDeleteHandler(fn) {
 // Internal pending state
 let pendingAddToAlbumIds = [];
 let pendingTagTargetMediaIds = [];
+let pendingGpsPhotoIds = [];
 let pendingTagModalMode = 'add';
 let tagCategoryChosen = false;
 let pendingRemoveTagOptions = [];
+let pendingRemoveFacePeople = null;
+let pendingRemoveFaceLoad = null;
+let bulkRemoveBusy = false;
 let pendingDeleteMediaIds = [];
 let deletingMedia = false;
 let pendingDeleteTag = null;
@@ -495,9 +500,133 @@ function getRemoveTagOptions(mediaIds) {
   });
 }
 
-function updateRemoveTagSubmitState() {
+const bulkRemoveLabels = {
+  tag: 'remove_tag_btn',
+  face: 'batch_remove_face',
+  gps: 'batch_remove_gps'
+};
+
+function getBulkRemoveAction() {
+  return dom.batchRemoveAction?.value || 'tag';
+}
+
+export function updateRemoveTagSubmitState() {
   if (!dom.createTagSubmitBtn || pendingTagModalMode !== 'remove') return;
-  dom.createTagSubmitBtn.disabled = !(dom.removeTagSelect && dom.removeTagSelect.value);
+  const action = getBulkRemoveAction();
+  const hasTarget = action === 'tag'
+    ? pendingRemoveTagOptions.some(tag => String(tag.id) === dom.removeTagSelect?.value)
+    : action === 'face'
+      ? pendingRemoveFacePeople?.has(dom.removeFacePersonSelect?.value)
+      : action === 'gps' && pendingGpsPhotoIds.length > 0;
+  dom.createTagSubmitBtn.disabled = bulkRemoveBusy || !hasTarget || pendingTagTargetMediaIds.length === 0;
+}
+
+function setBulkRemoveStatus(text = '', retry = false) {
+  if (dom.batchRemoveStatus) {
+    dom.batchRemoveStatus.hidden = !text;
+    dom.batchRemoveStatus.textContent = text;
+  }
+  if (dom.batchRemoveRetryBtn) dom.batchRemoveRetryBtn.hidden = !retry;
+}
+
+function setBulkRemoveBusy(busy) {
+  bulkRemoveBusy = busy;
+  for (const control of [dom.batchRemoveAction, dom.removeTagSelect, dom.cancelTagBtn, dom.closeNewTagModalBtn]) {
+    if (control) control.disabled = busy;
+  }
+  if (dom.tagCategoryGroup) dom.tagCategoryGroup.inert = busy;
+  if (dom.removeFacePersonSelect) dom.removeFacePersonSelect.disabled = busy || !pendingRemoveFacePeople?.size;
+  updateRemoveTagSubmitState();
+  if (busy) dom.newTagModal?.focus();
+}
+
+function cancelBulkFaceLoad() {
+  pendingRemoveFaceLoad?.abort();
+  pendingRemoveFaceLoad = null;
+}
+
+function renderBulkFacePeople() {
+  if (!dom.removeFacePersonSelect) return;
+  const select = dom.removeFacePersonSelect;
+  const previous = select.value;
+  select.replaceChildren(new Option(t('batch_remove_person_placeholder'), ''));
+  const sorted = [...(pendingRemoveFacePeople?.entries() || [])]
+    .sort(([, a], [, b]) => a[0].name.localeCompare(b[0].name));
+  for (const [id, faces] of sorted) {
+    select.add(new Option(faces[0].name, id));
+  }
+  if (pendingRemoveFacePeople?.has(previous)) select.value = previous;
+  select.disabled = bulkRemoveBusy || !sorted.length;
+  updateRemoveTagSubmitState();
+}
+
+export async function loadBulkRemovePeople() {
+  if (pendingTagModalMode !== 'remove' || getBulkRemoveAction() !== 'face' || bulkRemoveBusy || pendingRemoveFaceLoad) return;
+  const controller = new AbortController();
+  pendingRemoveFaceLoad = controller;
+  const selectedIds = pendingTagTargetMediaIds;
+  const nonPhotoIds = new Set(state.mediaItems.filter(item => item.media_type !== 'photo').map(item => item.id));
+  const photoIds = selectedIds.filter(id => !nonPhotoIds.has(id));
+
+  pendingRemoveFacePeople = null;
+  renderBulkFacePeople();
+  setBulkRemoveStatus(t('batch_remove_face_loading'));
+  let failedCount = photoIds.length;
+  try {
+    const { faces, failedMediaIds } = await loadBulkNamedFaces(api, photoIds, { signal: controller.signal });
+    if (pendingRemoveFaceLoad !== controller) return;
+    failedCount = failedMediaIds.length;
+    if (!failedCount) {
+      pendingRemoveFacePeople = new Map();
+      for (const face of faces) {
+        const key = String(face.tagId);
+        if (!pendingRemoveFacePeople.has(key)) pendingRemoveFacePeople.set(key, []);
+        pendingRemoveFacePeople.get(key).push(face);
+      }
+      renderBulkFacePeople();
+      setBulkRemoveStatus(faces.length ? '' : t('batch_remove_face_empty'));
+      return;
+    }
+  } catch (err) {
+    if (pendingRemoveFaceLoad !== controller) return;
+    console.warn('Failed to load named faces for removal:', err);
+  } finally {
+    if (pendingRemoveFaceLoad === controller) pendingRemoveFaceLoad = null;
+  }
+  setBulkRemoveStatus(t('batch_remove_face_load_failed', { count: failedCount }), true);
+}
+
+export function updateBulkRemoveAction() {
+  if (bulkRemoveBusy) return;
+  const removeMode = pendingTagModalMode === 'remove';
+  const action = getBulkRemoveAction();
+  if (dom.batchRemoveActionGroup) dom.batchRemoveActionGroup.hidden = !removeMode;
+  if (dom.removeTagSelectGroup) dom.removeTagSelectGroup.style.display = removeMode && action === 'tag' ? '' : 'none';
+  if (dom.tagCategoryGroup) dom.tagCategoryGroup.hidden = removeMode && action !== 'tag';
+  if (dom.removeFacePersonGroup) dom.removeFacePersonGroup.hidden = !removeMode || action !== 'face';
+  if (dom.batchRemoveGpsDescription) dom.batchRemoveGpsDescription.hidden = !removeMode || action !== 'gps';
+
+  setBulkRemoveStatus();
+  if (!removeMode) return;
+  if (dom.tagModalHeading) {
+    dom.tagModalHeading.textContent = action === 'tag'
+      ? t('remove_tag_modal_title_n', { count: pendingTagTargetMediaIds.length })
+      : t('batch_remove_title');
+  }
+  if (dom.createTagSubmitBtn) dom.createTagSubmitBtn.textContent = t(bulkRemoveLabels[action]);
+
+  if (action === 'face') {
+    if (pendingRemoveFacePeople) {
+      renderBulkFacePeople();
+      if (!pendingRemoveFacePeople.size) setBulkRemoveStatus(t('batch_remove_face_empty'));
+    } else {
+      loadBulkRemovePeople();
+    }
+  } else {
+    cancelBulkFaceLoad();
+    if (action === 'tag' && !pendingRemoveTagOptions.length) setBulkRemoveStatus(t('batch_remove_tag_empty'));
+  }
+  updateRemoveTagSubmitState();
 }
 
 function renderRemoveTagOptions() {
@@ -515,8 +644,12 @@ function renderRemoveTagOptions() {
 }
 
 export function openTagModal(targetMediaIds = null, mode = 'add') {
-  if (!dom.newTagModal) return;
+  if (!dom.newTagModal || bulkRemoveBusy) return;
 
+  cancelBulkFaceLoad();
+  pendingRemoveFacePeople = null;
+  if (dom.batchRemoveAction) dom.batchRemoveAction.value = 'tag';
+  if (dom.removeTagSelect) dom.removeTagSelect.value = '';
   pendingTagModalMode = mode === 'remove' ? 'remove' : 'add';
 
   if (targetMediaIds === null) {
@@ -527,6 +660,10 @@ export function openTagModal(targetMediaIds = null, mode = 'add') {
 
   pendingRemoveTagOptions = pendingTagModalMode === 'remove'
     ? getRemoveTagOptions(pendingTagTargetMediaIds)
+    : [];
+  const selectedIds = new Set(pendingTagTargetMediaIds);
+  pendingGpsPhotoIds = pendingTagModalMode === 'remove'
+    ? state.mediaItems.filter(item => item.media_type === 'photo' && selectedIds.has(item.id)).map(item => item.id)
     : [];
 
   const hasTargets = pendingTagTargetMediaIds.length > 0;
@@ -545,15 +682,11 @@ export function openTagModal(targetMediaIds = null, mode = 'add') {
     const firstItem = state.mediaItems.find(m => m.id === firstId);
     const count = pendingTagTargetMediaIds.length;
 
-    if (dom.tagModalHeading) {
-      dom.tagModalHeading.textContent = pendingTagModalMode === 'remove'
-        ? t('remove_tag_modal_title_n', { count })
-        : (count === 1 ? t('tag_modal_title_single') : t('tag_modal_title_n', { count }));
+    if (dom.tagModalHeading && pendingTagModalMode === 'add') {
+      dom.tagModalHeading.textContent = count === 1 ? t('tag_modal_title_single') : t('tag_modal_title_n', { count });
     }
-    if (dom.createTagSubmitBtn) {
-      dom.createTagSubmitBtn.textContent = pendingTagModalMode === 'remove'
-        ? t('remove_tag_btn')
-        : (count === 1 ? t('add_tag_btn_single') : t('add_tag_btn_n'));
+    if (dom.createTagSubmitBtn && pendingTagModalMode === 'add') {
+      dom.createTagSubmitBtn.textContent = count === 1 ? t('add_tag_btn_single') : t('add_tag_btn_n');
     }
     if (dom.tagModalApplyLabel) {
       dom.tagModalApplyLabel.textContent = count === 1
@@ -629,7 +762,6 @@ export function openTagModal(targetMediaIds = null, mode = 'add') {
 
   const removeMode = pendingTagModalMode === 'remove';
   if (dom.tagNameInputGroup) dom.tagNameInputGroup.style.display = removeMode ? 'none' : '';
-  if (dom.removeTagSelectGroup) dom.removeTagSelectGroup.style.display = removeMode ? '' : 'none';
   if (dom.tagSearchHelpBox) dom.tagSearchHelpBox.style.display = removeMode ? 'none' : '';
   if (dom.tagModalApplyGroup) dom.tagModalApplyGroup.style.display = removeMode ? 'none' : (hasTargets ? 'block' : 'none');
   if (dom.createTagSubmitBtn) {
@@ -659,9 +791,7 @@ export function openTagModal(targetMediaIds = null, mode = 'add') {
   }
   setModalCategory(initialCat, false);
 
-  if (removeMode) {
-    renderRemoveTagOptions();
-  }
+  updateBulkRemoveAction();
 
   // Populate datalist suggestions
   updateModalTagSuggestions();
@@ -669,7 +799,7 @@ export function openTagModal(targetMediaIds = null, mode = 'add') {
   // Render search help chips
   renderModalSearchHelp();
 
-  const focusTarget = (removeMode && dom.removeTagSelect) ? dom.removeTagSelect : dom.tagNameInput;
+  const focusTarget = removeMode ? (dom.batchRemoveAction || dom.removeTagSelect) : dom.tagNameInput;
   showModal(dom.newTagModal, focusTarget);
 }
 export const openNewTagModal = openTagModal;
@@ -679,13 +809,21 @@ export function openRemoveTagModal(targetMediaIds = null) {
 }
 
 export function closeTagModal() {
+  if (bulkRemoveBusy) {
+    dom.newTagModal?.focus();
+    return;
+  }
+  cancelBulkFaceLoad();
   hideModal(dom.newTagModal);
   pendingTagTargetMediaIds = [];
+  pendingGpsPhotoIds = [];
   pendingTagModalMode = 'add';
   pendingRemoveTagOptions = [];
+  pendingRemoveFacePeople = null;
 }
 
 export function setModalCategory(category, chosen = true) {
+  if (bulkRemoveBusy) return;
   tagCategoryChosen = chosen;
   const cat = (category || 'keyword').toLowerCase();
   if (dom.tagCategorySelect && dom.tagCategorySelect.value !== cat) {
@@ -843,7 +981,7 @@ export function renderModalSearchHelp() {
 
 export async function submitCreateTag() {
   if (pendingTagModalMode === 'remove') {
-    return submitRemoveTag();
+    return submitBulkRemoval();
   }
   const name = dom.tagNameInput ? dom.tagNameInput.value.trim() : '';
   if (!name) {
@@ -885,34 +1023,69 @@ export async function submitCreateTag() {
   }
 }
 
-export async function submitRemoveTag() {
-  const tagId = dom.removeTagSelect ? Number(dom.removeTagSelect.value) : 0;
-  if (!tagId || pendingTagTargetMediaIds.length === 0) {
+async function submitBulkRemoval() {
+  updateRemoveTagSubmitState();
+  if (bulkRemoveBusy || !dom.createTagSubmitBtn || dom.createTagSubmitBtn.disabled) return;
+  const action = getBulkRemoveAction();
+  setBulkRemoveBusy(true);
+  setBulkRemoveStatus(t('batch_remove_working'));
+
+  let result;
+  try {
+    if (action === 'tag') {
+      result = await api.del('/api/media/batch-tags', {
+        ids: pendingTagTargetMediaIds,
+        tag_id: Number(dom.removeTagSelect.value)
+      });
+    } else if (action === 'face') {
+      result = await clearBulkFaceIdentities(api, pendingRemoveFacePeople.get(dom.removeFacePersonSelect.value));
+    } else {
+      result = await clearBulkGps(api, pendingGpsPhotoIds);
+    }
+  } catch (err) {
+    setBulkRemoveBusy(false);
+    updateBulkRemoveAction();
+    dom.createTagSubmitBtn?.focus();
+    const message = action === 'tag' ? t('remove_tag_failed') : t('batch_remove_failed');
+    console.warn('Bulk removal failed:', err);
+    showToast(message, 'error');
     return;
   }
 
-  if (dom.createTagSubmitBtn) dom.createTagSubmitBtn.disabled = true;
+  let refreshFailed = false;
   try {
-    const result = await api.del('/api/media/batch-tags', {
-      ids: pendingTagTargetMediaIds,
-      tag_id: tagId
-    });
-    closeTagModal();
     await loadMetadata();
-    await loadMedia();
-    updateInspector();
+    await loadMedia(false, { preserveScroll: true });
+    if (action === 'face') {
+      await refreshBulkFaceViews([...result.affectedMediaIds, ...result.failedMediaIds, ...result.uncertainMediaIds]);
+    }
+  } catch (err) {
+    refreshFailed = true;
+    console.warn('Failed to refresh after bulk removal:', err);
+  } finally {
+    setBulkRemoveBusy(false);
+    closeTagModal();
+  }
 
-    const removedCount = Number(result && result.removed_count) || 0;
-    const failedCount = Array.isArray(result && result.failed_ids) ? result.failed_ids.length : 0;
+  if (action === 'tag') {
+    const removedCount = Number(result?.removed_count) || 0;
+    const failedCount = result?.failed_ids?.length || 0;
     if (failedCount > 0) {
       showToast(t('remove_tag_partial', { removed: removedCount, failed: failedCount }), 'info');
     } else {
       showToast(t('remove_tag_success', { count: removedCount }), 'success');
     }
-  } catch (err) {
-    if (dom.createTagSubmitBtn) dom.createTagSubmitBtn.disabled = false;
-    showToast(`${t('remove_tag_failed')}: ${err.message || 'Server error'}`, 'error');
+  } else {
+    const { updated, failed, unknown, unattempted } = result;
+    const resultLabel = action === 'face' ? 'batch_remove_face_success' : 'batch_remove_gps_success';
+    const completed = t(resultLabel, { count: updated });
+    if (failed || unknown || unattempted) {
+      showToast(t('batch_remove_result', { result: completed, failed, unknown, unattempted }), updated || unknown ? 'warning' : 'error');
+    } else {
+      showToast(completed, 'success');
+    }
   }
+  if (refreshFailed) showToast(t('batch_remove_refresh_failed'), 'error');
 }
 
 // --- Delete Media Modal ---
