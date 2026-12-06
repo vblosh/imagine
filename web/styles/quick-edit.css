@@ -504,3 +504,48 @@
     animation: none;
   }
 }
+
+.perspective-overlay {
+  position: absolute;
+  z-index: 100;
+  pointer-events: none;
+}
+
+.perspective-overlay svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+}
+
+.perspective-overlay polygon {
+  fill: none;
+  stroke: white;
+  stroke-width: 2px;
+  filter: drop-shadow(0 1px 2px black);
+}
+
+.perspective-handle {
+  position: absolute;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  transform: translate(-50%, -50%);
+  pointer-events: auto;
+  touch-action: none;
+  cursor: grab;
+}
+
+.perspective-handle::after {
+  content: "";
+  display: block;
+  width: 12px;
+  height: 12px;
+  margin: auto;
+  border: 2px solid white;
+  border-radius: 50%;
+  background: #222;
+  box-shadow: 0 0 4px black;
+}

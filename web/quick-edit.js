@@ -22,6 +22,7 @@ import { state, invalidateGpsCache } from "./state.js";
 import { dom, showToast } from "./dom.js";
 import { loadMedia, loadMetadata, renderGrid } from "./grid.js";
 import { t } from "./i18n.js";
+import { fullFrame, rectifyPerspective, setupPerspectiveOverlay } from "./quick-edit-perspective.js";
 import { showModal, hideModal } from "./modals.js";
 
 export const DEFAULT_ADJUSTMENTS = Object.freeze({
@@ -69,6 +70,8 @@ export const quickEditState = {
   workingCtx: null,
   previewCanvas: null,
   hasCropped: false,
+  hasPerspective: false,
+  perspectivePoints: null,
   normalizedCrop: null,
   imageLoadedPromise: null,
   imageLoadedReject: null,
@@ -195,6 +198,7 @@ export function captureStateSnapshot() {
     flipH: quickEditState.flipH,
     flipV: quickEditState.flipV,
     hasCropped: quickEditState.hasCropped,
+    hasPerspective: quickEditState.hasPerspective,
     normalizedCrop: quickEditState.normalizedCrop ? {
       steps: Array.isArray(quickEditState.normalizedCrop.steps)
         ? quickEditState.normalizedCrop.steps.map(s => ({ ...s }))
@@ -247,6 +251,7 @@ function applyStateSnapshot(snap) {
   quickEditState.flipH = !!snap.flipH;
   quickEditState.flipV = !!snap.flipV;
   quickEditState.hasCropped = !!snap.hasCropped;
+  quickEditState.hasPerspective = !!snap.hasPerspective;
   quickEditState.normalizedCrop = snap.normalizedCrop ? {
     steps: Array.isArray(snap.normalizedCrop.steps)
       ? snap.normalizedCrop.steps.map(s => ({ ...s }))
@@ -264,9 +269,9 @@ function applyStateSnapshot(snap) {
 }
 
 export function undo() {
-  if (!quickEditState.isOpen || quickEditState.history.length === 0) return;
+  if (!quickEditState.isOpen || (!hasPendingPerspective() && quickEditState.history.length === 0)) return;
   // Undo first applies the open mode as one step, then steps back over it.
-  if (quickEditState.activeMode) applyMode();
+  if (quickEditState.activeMode && applyMode() === false) return;
   if (quickEditState.history.length === 0) return;
   const current = captureStateSnapshot();
   quickEditState.redoStack.push(current);
@@ -280,7 +285,8 @@ export function undo() {
 
 export function redo() {
   if (!quickEditState.isOpen || quickEditState.redoStack.length === 0) return;
-  if (quickEditState.activeMode) applyMode();
+  if (quickEditState.activeMode && applyMode() === false) return;
+  if (quickEditState.redoStack.length === 0) return;
   const current = captureStateSnapshot();
   quickEditState.history.push(current);
   const next = quickEditState.redoStack.pop();
@@ -292,13 +298,14 @@ export function redo() {
 }
 
 export function updateUndoRedoUI() {
-  if (dom.editorUndoBtn) dom.editorUndoBtn.disabled = quickEditState.history.length === 0;
+  if (dom.editorUndoBtn) dom.editorUndoBtn.disabled = !hasPendingPerspective() && quickEditState.history.length === 0;
   if (dom.editorRedoBtn) dom.editorRedoBtn.disabled = quickEditState.redoStack.length === 0;
 }
 
 /* True when the current session holds any visible edit */
 export function hasAnyEdits() {
   return quickEditState.hasCropped
+    || quickEditState.hasPerspective
     || quickEditState.rotation !== 0
     || quickEditState.straighten !== 0
     || quickEditState.flipH
@@ -335,7 +342,7 @@ export function updateStraightenGridOverlay() {
  * Activating a mode applies the previously active one. Deselecting a mode
  * (clicking its button again) applies it. Global Apply/Cancel buttons act
  * on the active mode. History entries are recorded only on apply. */
-export const EDIT_MODES = ["crop", "horizon", "smartfix", "suggestions", "adjust", "filters"];
+export const EDIT_MODES = ["crop", "horizon", "perspective", "smartfix", "suggestions", "adjust", "filters"];
 
 export function getActiveMode() {
   return quickEditState.activeMode;
@@ -347,23 +354,32 @@ function captureModeEntry() {
   quickEditState.modeEntryCropRatio = quickEditState.cropRatio;
 }
 
+function hasPendingPerspective() {
+  return quickEditState.perspectivePoints?.some(
+    ([x, y], i) => x !== fullFrame[i][0] || y !== fullFrame[i][1]
+  ) ?? false;
+}
+
 function clearModeSession() {
   quickEditState.activeMode = null;
   quickEditState.modeSessionPushed = false;
   quickEditState.modeSessionHistoryLen = 0;
   quickEditState.modeEntrySnapshot = null;
   quickEditState.modeEntryCropBox = null;
+  quickEditState.perspectivePoints = null;
   quickEditState.modeEntryCropRatio = "original";
 }
 
 export function activateMode(mode) {
   if (!quickEditState.isOpen || !EDIT_MODES.includes(mode)) return;
+  if (mode === "perspective" && !quickEditState.isOriginalLoaded) return;
   if (quickEditState.activeMode === mode) {
     applyMode();
     return;
   }
-  if (quickEditState.activeMode) applyMode();
+  if (quickEditState.activeMode && applyMode() === false) return;
   quickEditState.activeMode = mode;
+  if (mode === "perspective") quickEditState.perspectivePoints = fullFrame.slice();
   quickEditState.modeSessionPushed = false;
   if (mode === "crop" && !quickEditState.cropActive) {
     quickEditState.cropActive = true;
@@ -381,7 +397,7 @@ function snapshotsEqual(a, b) {
   for (const k of ["rotation", "straighten", "smartFixIntensity", "filterIntensity"]) {
     if ((a[k] ?? 0) !== (b[k] ?? 0)) return false;
   }
-  for (const k of ["flipH", "flipV", "hasCropped", "smartFixActive"]) {
+  for (const k of ["flipH", "flipV", "hasCropped", "hasPerspective", "smartFixActive"]) {
     if (!!a[k] !== !!b[k]) return false;
   }
   if ((a.filter || "none") !== (b.filter || "none")) return false;
@@ -421,6 +437,26 @@ function cropSessionChanged() {
 export function applyMode() {
   const mode = quickEditState.activeMode;
   if (!quickEditState.isOpen || !mode) return;
+  if (mode === "perspective" && hasPendingPerspective()) {
+    let corrected;
+    try {
+      corrected = rectifyPerspective(getFullResolutionExportCanvas(true), quickEditState.perspectivePoints);
+    } catch (error) {
+      console.warn("Perspective correction failed:", error);
+      showToast(t("perspective_failed"), "error");
+      return false;
+    }
+    pushHistoryState();
+    quickEditState.workingCanvas = corrected;
+    quickEditState.workingCtx = corrected.getContext("2d");
+    quickEditState.rotation = 0;
+    quickEditState.straighten = 0;
+    quickEditState.flipH = false;
+    quickEditState.flipV = false;
+    quickEditState.hasPerspective = true;
+    quickEditState.smartFixLUT = null;
+    quickEditState.previewCanvas = null;
+  }
   if (mode === "crop" && cropSessionChanged()) {
     // Bake the crop (and any pending transforms); session-aware push keeps one entry.
     pushHistoryState();
@@ -439,6 +475,7 @@ export function applyMode() {
     if (dom.cropOverlay) dom.cropOverlay.style.display = "none";
   }
   clearModeSession();
+  updateUndoRedoUI();
   updateQuickEditToolbarUI();
   updateStraightenGridOverlay();
   renderQuickEditCanvas();
@@ -465,6 +502,7 @@ export function cancelMode() {
   }
   quickEditState.isDirty = hasAnyEdits();
   clearModeSession();
+  updateUndoRedoUI();
   updateQuickEditToolbarUI();
   updateStraightenGridOverlay();
   renderQuickEditCanvas();
@@ -493,6 +531,7 @@ export function openQuickEdit() {
   quickEditState.flipV = false;
   quickEditState.cropActive = false;
   quickEditState.hasCropped = false;
+  quickEditState.hasPerspective = false;
   quickEditState.normalizedCrop = null;
   quickEditState.smartFixActive = false;
   quickEditState.smartFixIntensity = 100;
@@ -561,6 +600,7 @@ export function openQuickEdit() {
     }
     fullImageLoaded = true;
     quickEditState.isOriginalLoaded = true;
+    updateQuickEditToolbarUI();
     quickEditState.originalImage = loadedImg;
 
     const fullResUncropped = document.createElement("canvas");
@@ -673,7 +713,7 @@ export function closeQuickEdit(promptIfDirty = true) {
   if (!quickEditState.isOpen) return;
 
   // Closing the editor applies the open mode as one undo step.
-  if (quickEditState.activeMode) applyMode();
+  if (quickEditState.activeMode && applyMode() === false) return;
 
   if (promptIfDirty && quickEditState.isDirty) {
     showDiscardModal();
@@ -699,6 +739,7 @@ export function performCloseQuickEdit() {
   quickEditState.isOriginalLoaded = false;
   quickEditState.cropActive = false;
   quickEditState.hasCropped = false;
+  quickEditState.hasPerspective = false;
   quickEditState.normalizedCrop = null;
   quickEditState.imageLoadedPromise = null;
   quickEditState.history = [];
@@ -748,7 +789,7 @@ function initWorkingCanvas(img) {
 
 /* Rotation and Flips */
 export function rotateLeft() {
-  if (!quickEditState.isOpen) return;
+  if (!quickEditState.isOpen || (hasPendingPerspective() && applyMode() === false)) return;
   pushHistoryState();
   quickEditState.rotation = (quickEditState.rotation - 90 + 360) % 360;
   clearQuickStyle();
@@ -759,7 +800,7 @@ export function rotateLeft() {
 }
 
 export function rotateRight() {
-  if (!quickEditState.isOpen) return;
+  if (!quickEditState.isOpen || (hasPendingPerspective() && applyMode() === false)) return;
   pushHistoryState();
   quickEditState.rotation = (quickEditState.rotation + 90) % 360;
   clearQuickStyle();
@@ -770,7 +811,7 @@ export function rotateRight() {
 }
 
 export function toggleFlipH() {
-  if (!quickEditState.isOpen) return;
+  if (!quickEditState.isOpen || (hasPendingPerspective() && applyMode() === false)) return;
   pushHistoryState();
   quickEditState.flipH = !quickEditState.flipH;
   if (dom.editorFlipHBtn) dom.editorFlipHBtn.classList.toggle("active", quickEditState.flipH);
@@ -779,7 +820,7 @@ export function toggleFlipH() {
 }
 
 export function toggleFlipV() {
-  if (!quickEditState.isOpen) return;
+  if (!quickEditState.isOpen || (hasPendingPerspective() && applyMode() === false)) return;
   pushHistoryState();
   quickEditState.flipV = !quickEditState.flipV;
   if (dom.editorFlipVBtn) dom.editorFlipVBtn.classList.toggle("active", quickEditState.flipV);
@@ -788,7 +829,7 @@ export function toggleFlipV() {
 }
 
 export function setStraightenAngle(angleDeg) {
-  if (!quickEditState.isOpen) return;
+  if (!quickEditState.isOpen || (hasPendingPerspective() && applyMode() === false)) return;
   const nextVal = Math.max(-45, Math.min(45, parseFloat(angleDeg) || 0));
   if (nextVal !== quickEditState.straighten) {
     pushHistoryState();
@@ -1307,6 +1348,7 @@ export function resetAllEdits() {
   quickEditState.flipV = false;
   quickEditState.cropActive = false;
   quickEditState.hasCropped = false;
+  quickEditState.hasPerspective = false;
   quickEditState.normalizedCrop = null;
   quickEditState.smartFixActive = false;
   quickEditState.smartFixIntensity = 100;
@@ -1597,6 +1639,7 @@ export function renderQuickEditCanvas() {
     canvas.width = quickEditState.originalImage.naturalWidth || quickEditState.originalImage.width;
     canvas.height = quickEditState.originalImage.naturalHeight || quickEditState.originalImage.height;
     ctx.drawImage(quickEditState.originalImage, 0, 0);
+    updatePerspectiveOverlay();
     return;
   }
 
@@ -1711,10 +1754,11 @@ export function renderQuickEditCanvas() {
   if (quickEditState.cropActive) {
     updateCropOverlayDOM();
   }
+  updatePerspectiveOverlay();
 }
 
 /* Full resolution export canvas generation */
-export function getFullResolutionExportCanvas() {
+export function getFullResolutionExportCanvas(geometryOnly = false) {
   const rot = quickEditState.rotation;
   const straighten = quickEditState.straighten;
   const flipH = quickEditState.flipH;
@@ -1740,6 +1784,7 @@ export function getFullResolutionExportCanvas() {
   expCtx.scale((flipH ? -1 : 1) * sFactor, (flipV ? -1 : 1) * sFactor);
   expCtx.drawImage(srcCanvas, -srcCanvas.width / 2, -srcCanvas.height / 2);
   expCtx.restore();
+  if (geometryOnly) return exportCanvas;
 
   if (quickEditState.smartFixActive && !quickEditState.smartFixLUT) {
     const sampleCanvas = document.createElement("canvas");
@@ -1800,7 +1845,10 @@ export async function saveEdits(mode = "overwrite") {
   const isCurrentSession = () => quickEditState.isOpen && quickEditState.session === session;
 
   // Saving applies the open mode as one undo step so nothing is lost.
-  if (quickEditState.activeMode) applyMode();
+  if (quickEditState.activeMode && applyMode() === false) {
+    quickEditState.pendingSave = null;
+    return;
+  }
 
   if (quickEditState.isComparing) {
     stopCompare();
@@ -1971,6 +2019,12 @@ export async function saveEdits(mode = "overwrite") {
 /* Update Toolbar UI controls */
 export function updateQuickEditToolbarUI() {
   const mode = quickEditState.activeMode;
+
+  const perspectiveButton = document.getElementById("quickEditPerspectiveBtn");
+  perspectiveButton.disabled = !quickEditState.isOriginalLoaded;
+  perspectiveButton.classList.toggle("active", mode === "perspective");
+  perspectiveButton.setAttribute("aria-pressed", String(mode === "perspective"));
+  document.getElementById("perspectiveInstructions").hidden = mode !== "perspective";
 
   // Mode buttons & option panels: exactly one mode visible at a time
   if (dom.quickEditCropBtn) {
@@ -2203,3 +2257,14 @@ export function setupCropMouseListeners() {
     window.addEventListener("pointercancel", onPointerUp);
   });
 }
+
+const updatePerspectiveOverlay = setupPerspectiveOverlay(
+  document.getElementById("perspectiveOverlay"),
+  dom.quickEditCanvas,
+  () => quickEditState.isOpen && !quickEditState.isComparing ? quickEditState.perspectivePoints : null,
+  () => {
+    quickEditState.isDirty = hasAnyEdits() || hasPendingPerspective();
+    updateUndoRedoUI();
+  }
+);
+document.getElementById("quickEditPerspectiveBtn").addEventListener("click", () => activateMode("perspective"));

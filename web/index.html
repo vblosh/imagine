@@ -845,6 +845,15 @@
                 <div class="straighten-grid-line v1"></div>
                 <div class="straighten-grid-line v2"></div>
               </div>
+              <div class="perspective-overlay" id="perspectiveOverlay" hidden>
+                <svg viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">
+                  <polygon vector-effect="non-scaling-stroke"></polygon>
+                </svg>
+                <button type="button" class="perspective-handle" aria-label="Top left" data-i18n-aria-label="perspective_tl"></button>
+                <button type="button" class="perspective-handle" aria-label="Top right" data-i18n-aria-label="perspective_tr"></button>
+                <button type="button" class="perspective-handle" aria-label="Bottom right" data-i18n-aria-label="perspective_br"></button>
+                <button type="button" class="perspective-handle" aria-label="Bottom left" data-i18n-aria-label="perspective_bl"></button>
+              </div>
               <div class="crop-overlay" id="cropOverlay" style="display: none;">
                 <div class="crop-scrim scrim-top" id="cropScrimTop"></div>
                 <div class="crop-scrim scrim-bottom" id="cropScrimBottom"></div>
@@ -982,6 +991,11 @@
               </div>
 
               <div class="quick-edit-divider"></div>
+
+              <div class="quick-edit-group">
+                <button type="button" class="quick-edit-btn" id="quickEditPerspectiveBtn" aria-pressed="false" data-i18n="perspective">Perspective</button>
+                <span id="perspectiveInstructions" data-i18n="perspective_hint" hidden>Place the corners on the subject, then apply.</span>
+              </div>
 
               <div class="quick-edit-group" title="Smart Fix" data-i18n-title="smart_fix">
                 <button type="button" class="quick-edit-btn" id="quickEditSmartFixBtn" title="Auto Smart Fix (S)" data-i18n-title="smart_fix_title">
