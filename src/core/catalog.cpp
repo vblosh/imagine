@@ -1238,6 +1238,14 @@ Status Catalog::setTagCover(TagId tagId, MediaId mediaId) {
     return db_->setTagCover(tagId, mediaId);
 }
 
+Status Catalog::renameTag(TagId tagId, const std::string& name) {
+    std::shared_lock<std::shared_mutex> lock(rwMutex_);
+    if (!isOpen_ || !db_) {
+        return Status::internal("Catalog is not open");
+    }
+    return db_->renameTag(tagId, name);
+}
+
 Status Catalog::deleteTag(TagId tagId) {
     std::shared_lock<std::shared_mutex> lock(rwMutex_);
     if (!isOpen_ || !db_) {

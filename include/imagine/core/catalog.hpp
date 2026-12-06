@@ -88,6 +88,7 @@ public:
     Status addTag(MediaId id, TagId tagId);
     Status removeTag(MediaId id, TagId tagId);
     Status setTagCover(TagId tagId, MediaId mediaId);
+    Status renameTag(TagId tagId, const std::string& name);
     Status deleteTag(TagId tagId);
     Result<TagId> createOrGetTag(const std::string& name, const std::string& category = "keyword");
     Result<std::vector<Tag>> getTags();

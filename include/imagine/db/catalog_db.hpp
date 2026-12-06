@@ -74,6 +74,7 @@ public:
         const std::string& category,
         const std::vector<MediaId>& mediaIds
     );
+    Status renameTag(TagId tagId, const std::string& name);
     Status deleteTag(TagId tagId);
 
     // Smart Tags

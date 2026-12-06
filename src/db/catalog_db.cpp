@@ -1572,6 +1572,25 @@ Result<TagId> CatalogDb::replaceTagAssignments(
     return tagId;
 }
 
+Status CatalogDb::renameTag(TagId tagId, const std::string& name) {
+    std::lock_guard<std::recursive_mutex> lock(mutex_);
+    auto stmtRes = conn_.prepare("UPDATE tags SET name = ? WHERE id = ?;");
+    if (!stmtRes.isOk()) return stmtRes.status();
+    auto stmt = std::move(stmtRes.value());
+    stmt.bind(1, name);
+    stmt.bind(2, tagId);
+    if (stmt.step() != StepResult::Done) {
+        if (conn_.lastErrorCode() == SQLITE_CONSTRAINT) {
+            return Status::alreadyExists("A tag with this name already exists in this category");
+        }
+        return Status::databaseError("Failed to rename tag: " + conn_.lastErrorMessage());
+    }
+    if (conn_.changes() == 0) {
+        return Status::notFound("Tag not found: " + std::to_string(tagId));
+    }
+    return Status::ok();
+}
+
 Status CatalogDb::deleteTag(TagId tagId) {
     std::lock_guard<std::recursive_mutex> lock(mutex_);
     Transaction tx(conn_);
