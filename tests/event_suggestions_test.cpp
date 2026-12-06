@@ -45,15 +45,20 @@ TEST(EventSuggestionTest, SplitsDistantLocatedPhotos) {
     ASSERT_EQ(result.groups.size(), 2u);
 }
 
-TEST(EventSuggestionTest, UsesEventCaptionPlaceAndFolderPriority) {
-    auto eventA = photo(1, 1700000000);
-    auto eventB = photo(2, 1700000100);
-    eventA.tags.push_back({10, "Conference", "events"});
-    eventB.tags.push_back({10, "Conference", "events"});
-    auto eventResult = EventSuggestionEngine::suggest({eventA, eventB});
-    ASSERT_EQ(eventResult.groups[0].name_source, EventSuggestionNameSource::Event);
-    EXPECT_EQ(eventResult.groups[0].existing_event_tag_id, 10);
+TEST(EventSuggestionTest, SkipsPhotosWithExistingEvents) {
+    auto tagged = photo(1, 1700000000);
+    tagged.tags.push_back({10, "Conference", "events"});
+    auto unassigned = photo(2, 1700000100);
 
+    const auto result = EventSuggestionEngine::suggest({tagged, unassigned});
+    ASSERT_EQ(result.groups.size(), 1u);
+    ASSERT_EQ(result.groups.front().photos.size(), 1u);
+    EXPECT_EQ(result.groups.front().photos.front().id, unassigned.id);
+    ASSERT_EQ(result.skipped.size(), 1u);
+    EXPECT_EQ(result.skipped.front().reason, "already_has_event");
+}
+
+TEST(EventSuggestionTest, UsesMajorityCaption) {
     auto captionA = photo(3, 1700010000);
     auto captionB = photo(4, 1700010100);
     captionA.caption = "Family lunch";
