@@ -320,6 +320,7 @@ def test_smart_tags_ai_marker_in_sidebar_and_inspector(server, page: Page):
 
     page.route("**/api/tags", handle_tags)
     page.goto(server["url"])
+    expect(page.locator(".photo-card").first).to_be_visible()
 
     # Expand keyword tags category
     page.locator('.tag-category-group[data-category="keyword"] .category-header').click()
