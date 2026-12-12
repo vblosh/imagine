@@ -4841,15 +4841,22 @@ TEST_F(ServerTest, ImportRootRestrictionsWindowsPaths) {
     ASSERT_TRUE(res1);
     EXPECT_EQ(res1->status, 200);
 
-    for (int i = 0; i < 200 && catalog_->importer().isRunning(); ++i) {
+    ASSERT_NE(server_->router(), nullptr);
+    for (int i = 0; i < 500 && server_->router()->isImportRunning(); ++i) {
         std::this_thread::sleep_for(std::chrono::milliseconds(10));
     }
+    ASSERT_FALSE(server_->router()->isImportRunning());
 
     // 2. Importing allowed root 2 itself should succeed
     nlohmann::json body2 = {{"path", allowedDir2.string()}};
     auto res2 = client.Post("/api/import", body2.dump(), "application/json");
     ASSERT_TRUE(res2);
     EXPECT_EQ(res2->status, 200);
+
+    for (int i = 0; i < 500 && server_->router()->isImportRunning(); ++i) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    ASSERT_FALSE(server_->router()->isImportRunning());
 
     // 3. Importing outside allowed roots should be rejected with 403 Forbidden
     nlohmann::json body3 = {{"path", disallowedDir.string()}};

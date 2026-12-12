@@ -330,7 +330,12 @@ function editTagName(row, tag) {
   input.focus();
   input.select();
 
-  const closeEditor = () => input.replaceWith(label);
+  let closed = false;
+  const closeEditor = () => {
+    if (closed) return;
+    closed = true;
+    if (input.isConnected) input.replaceWith(label);
+  };
   input.addEventListener('blur', () => {
     if (!input.readOnly) closeEditor();
   });
@@ -416,6 +421,7 @@ export function renderSidebarTags() {
       let clickTimer;
       li.addEventListener('click', (e) => {
         if (e.target.closest('.tag-name-input') || e.detail > 1) return;
+        window.clearTimeout(clickTimer);
         if (e.ctrlKey || e.metaKey || e.shiftKey || e.detail === 0) {
           handleSidebarItemClick('tag', tag.id, e);
           return;

@@ -659,6 +659,7 @@ def test_filter_switching_resets_folder_and_timeline_filters(server, page: Page)
     tag_item = page.locator(".tag-item", has_text="Beach")
     expect(tag_item).to_be_visible()
     tag_item.click()
+    expect(tag_item).to_have_class(re.compile(r"\bactive\b"))
 
     # Active folder and active timeline period should be reset
     state = page.evaluate("""() => ({
