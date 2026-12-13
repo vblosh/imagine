@@ -10,7 +10,7 @@ Imagine utilizes an embedded **SQLite 3** relational database engine managed via
 
 ### Engine Configuration & Pragmas
 
-When a database connection is opened in [`Connection::open`](file:///C:/Users/slava/source/repos/imagine/src/db/connection.cpp#L144-L171), SQLite is configured with specific runtime PRAGMAs to optimize concurrency, throughput, and relational integrity:
+When a database connection is opened in [`Connection::open`](../../src/db/connection.cpp), SQLite is configured with specific runtime PRAGMAs to optimize concurrency, throughput, and relational integrity:
 
 | PRAGMA | Value | Rationale & Architectural Impact |
 |---|---|---|
@@ -23,7 +23,7 @@ When a database connection is opened in [`Connection::open`](file:///C:/Users/sl
 ### Thread Safety & Concurrency Model
 
 - SQLite connection flags: `SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_FULLMUTEX`.
-- In C++, all public member functions in [`CatalogDb`](file:///C:/Users/slava/source/repos/imagine/include/imagine/db/catalog_db.hpp#L15-L86) synchronize access via an internal `std::recursive_mutex mutex_`.
+- In C++, all public member functions in [`CatalogDb`](../../include/imagine/db/catalog_db.hpp) synchronize access via an internal `std::recursive_mutex mutex_`.
 - Combined with SQLite WAL mode, this provides safe multi-threaded query execution across the HTTP thread pool and background importer pipelines.
 
 ---
@@ -33,7 +33,7 @@ When a database connection is opened in [`Connection::open`](file:///C:/Users/sl
 ```mermaid
 erDiagram
     schema_version {
-        INTEGER version PK "Schema version number (1..8)"
+        INTEGER version PK "Schema version number (1..10)"
     }
 
     media_items {
@@ -181,7 +181,7 @@ Stores the applied database migration version level.
 
 | Column | SQLite Type | Constraints | C++ Type | Description |
 |---|---|---|---|---|
-| `version` | `INTEGER` | `PRIMARY KEY` | `int` | Integer migration counter (`1` through `8`). The maximum value represents the current database schema version. |
+| `version` | `INTEGER` | `PRIMARY KEY` | `int` | Integer migration counter (`1` through `10`). The maximum value represents the current database schema version. |
 
 ---
 
@@ -272,7 +272,7 @@ Stores manual collections and dynamic "smart" albums.
 | `name` | `TEXT` | `NOT NULL UNIQUE` | `std::string` | Unique album title. |
 | `description` | `TEXT` | `DEFAULT ''` | `std::string` | Optional markdown or text description. |
 | `is_smart` | `INTEGER` | `DEFAULT 0` | `bool` | `1` if this is a smart query-based album, `0` for manual collection. |
-| `query_json` | `TEXT` | `DEFAULT ''` | `std::string` | Serialized JSON representation of [`QueryCriteria`](file:///C:/Users/slava/source/repos/imagine/include/imagine/core/query.hpp#L15-L41) executed dynamically for smart albums. |
+| `query_json` | `TEXT` | `DEFAULT ''` | `std::string` | Serialized JSON representation of [`QueryCriteria`](../../include/imagine/core/query.hpp) executed dynamically for smart albums. |
 | `cover_media_id` | `INTEGER` | `REFERENCES media_items(id) ON DELETE SET NULL` | `std::optional<MediaId>` | ID of the photo selected as the album cover preview. |
 | `created_at` | `INTEGER` | `NOT NULL` | `int64_t` | Unix epoch creation timestamp. |
 
@@ -302,7 +302,7 @@ Tracks ownership and source provenance for each media item and tag assignment (`
 | `media_id` | `INTEGER` | `NOT NULL REFERENCES media_items(id) ON DELETE CASCADE` | `MediaId` (`int64_t`) | Associated media item ID. |
 | `tag_id` | `INTEGER` | `NOT NULL REFERENCES tags(id) ON DELETE CASCADE` | `TagId` (`int64_t`) | Associated tag ID. |
 | `manual` | `INTEGER` | `NOT NULL DEFAULT 1` | `bool` / `int` | Legacy boolean flag: `1` if user manually applied/claimed the tag, `0` if machine-generated. |
-| `source` | `TEXT` | `NOT NULL DEFAULT 'manual'` | `std::string` | Added in v8. Provenance origin: `'manual'`, `'face'`, or `'clip'`. |
+| `source` | `TEXT` | `NOT NULL DEFAULT 'manual'` | `std::string` | Added in v8. Provenance origin: `'manual'`, `'face'`, `'gps'`, or `'clip'`. |
 
 - **Compound Primary Key**: `PRIMARY KEY(media_id, tag_id)` mirrors `media_tags`.
 - **Provenance Source Values**:
@@ -409,15 +409,15 @@ The database includes specialized B-Tree indices designed to ensure sub-millisec
 
 | Index Name | Table | Indexed Columns | Index Type | Query Optimization Purpose |
 |---|---|---|---|---|
-| `sqlite_autoindex_media_items_1` | `media_items` | `file_path` | Implicit Unique | Enforces path uniqueness and powers fast exact-path lookup in [`getMediaByPath`](file:///C:/Users/slava/source/repos/imagine/src/db/catalog_db.cpp#L480-L492). |
-| `idx_media_hash` | `media_items` | `content_hash` | Secondary B-Tree | Powers instant deduplication checks during importer scans in [`getMediaByHash`](file:///C:/Users/slava/source/repos/imagine/src/db/catalog_db.cpp#L493-L504). |
+| `sqlite_autoindex_media_items_1` | `media_items` | `file_path` | Implicit Unique | Enforces path uniqueness and powers fast exact-path lookup in [`getMediaByPath`](../../src/db/catalog_db.cpp). |
+| `idx_media_hash` | `media_items` | `content_hash` | Secondary B-Tree | Powers instant deduplication checks during importer scans in [`getMediaByHash`](../../src/db/catalog_db.cpp). |
 | `idx_media_date` | `media_items` | `date_taken DESC` | Secondary B-Tree (Descending) | Optimizes default chronological media grid rendering and timeline histogram grouping queries. |
 | `idx_media_rating` | `media_items` | `rating` | Secondary B-Tree | Speeds up star-rating culling filters (`rating >= ?`, unrated filters). |
 | `idx_media_flag` | `media_items` | `flag` | Secondary B-Tree | Accelerates quick-filter queries for Picks (`flag = 1`), Rejects (`flag = -1`), and non-rejects. |
 | `idx_media_camera` | `media_items` | `camera_make, camera_model` | Composite B-Tree | Speeds up multi-camera filtering and metadata search matching equipment models. |
 | `idx_media_caption` | `media_items` | `caption` | Secondary B-Tree | Added in v2. Accelerates caption-specific search and text filtering. |
 | `idx_media_type` | `media_items` | `media_type` | Secondary B-Tree | Added in v3. Optimizes type filtering (photos vs. videos vs. audio tracks). |
-| `sqlite_autoindex_tags_1` | `tags` | `name, category` | Implicit Unique | Enforces uniqueness per category and powers [`createOrGetTag`](file:///C:/Users/slava/source/repos/imagine/src/db/catalog_db.cpp#L600-L623). |
+| `sqlite_autoindex_tags_1` | `tags` | `name, category` | Implicit Unique | Enforces uniqueness per category and powers [`createOrGetTag`](../../src/db/catalog_db.cpp). |
 | `idx_tags_category` | `tags` | `category` | Secondary B-Tree | Speeds up sidebar tag listing grouped by `category` (people, places, events, keywords). |
 | `sqlite_autoindex_media_tags_1` | `media_tags` | `media_id, tag_id` | Implicit Primary Key | Speeds up forward lookups (fetching all tags for a given media item or batch). |
 | `idx_media_tags_tag` | `media_tags` | `tag_id` | Secondary B-Tree | Enables efficient reverse lookups (finding all media items with a specific tag). |
@@ -441,15 +441,15 @@ The database includes specialized B-Tree indices designed to ensure sub-millisec
 
 ## 5. Schema Migrations Architecture
 
-Database migrations are managed programmatically in [`include/imagine/db/schema.hpp`](file:///C:/Users/slava/source/repos/imagine/include/imagine/db/schema.hpp) and [`src/db/schema.cpp`](file:///C:/Users/slava/source/repos/imagine/src/db/schema.cpp).
+Database migrations are managed programmatically in [`include/imagine/db/schema.hpp`](../../include/imagine/db/schema.hpp) and [`src/db/schema.cpp`](../../src/db/schema.cpp).
 
 ### Migration Runner Lifecycle
 
-When [`CatalogDb::open`](file:///C:/Users/slava/source/repos/imagine/src/db/catalog_db.cpp#L20-L25) is called:
+When [`CatalogDb::open`](../../src/db/catalog_db.cpp) is called:
 1. It opens the database file and configures SQLite PRAGMAs.
-2. It invokes [`Schema::migrate(conn)`](file:///C:/Users/slava/source/repos/imagine/src/db/schema.cpp#L214-L248).
-3. [`Schema::getCurrentVersion`](file:///C:/Users/slava/source/repos/imagine/src/db/schema.cpp#L6-L22) queries `SELECT MAX(version) FROM schema_version`. If `schema_version` does not exist, it creates the table and returns `0`.
-4. Sequentially executes any unapplied migration methods (`applyMigrationV1`, `applyMigrationV2`, etc.) inside individual atomic [`Transaction`](file:///C:/Users/slava/source/repos/imagine/include/imagine/db/connection.hpp#L94-L108) blocks.
+2. It invokes [`Schema::migrate(conn)`](../../src/db/schema.cpp).
+3. [`Schema::getCurrentVersion`](../../src/db/schema.cpp) queries `SELECT MAX(version) FROM schema_version`. If `schema_version` does not exist, it creates the table and returns `0`.
+4. Sequentially executes any unapplied migration methods (`applyMigrationV1`, `applyMigrationV2`, etc.) inside individual atomic [`Transaction`](../../include/imagine/db/connection.hpp) blocks.
 5. Inserts the newly achieved version number into `schema_version` and commits.
 
 ### Migration History
@@ -551,6 +551,14 @@ When [`CatalogDb::open`](file:///C:/Users/slava/source/repos/imagine/src/db/cata
 - Creates `smart_tag_rejections` to record persistent user rejections of AI labels.
 - Records version `8` in `schema_version`.
 
+#### Version 9 (Duplicate review)
+
+[Migration V9](../../src/db/schema.cpp) adds a partial index on nonempty content hashes alongside the general hash index. `duplicate_dismissals` stores one ordered pair of media IDs (`media_id_a < media_id_b`) and a dismissal timestamp. Deleting either item cascades to its pairs. The secondary index supports lookup by the second ID.
+
+#### Version 10 (Explicit tag covers)
+
+[Migration V10](../../src/db/schema.cpp) adds `tag_covers` with one row per tag that has an explicit cover. The composite foreign key to `media_tags` removes the cover when that membership disappears. A trigger clears a cover if its photo becomes another media type. The media index supports reverse lookup.
+
 ### Provenance Rules & Cascade Semantics
 
 With Schema v8, Imagine enforces strict provenance rules to ensure automated AI processes never corrupt or downgrade user-created tags, and that clearing or updating automated tags remains safe and predictable:
@@ -562,6 +570,7 @@ With Schema v8, Imagine enforces strict provenance rules to ensure automated AI 
 | `'manual'` | `1` | User-created or user-claimed assignment. Protected from automated overwrites or deletions. |
 | `'face'` | `0` | Face-recognition ownership (including legacy automated rows backfilled by migration v8). |
 | `'clip'` | `0` | Smart Tags zero-shot ownership. Can be regenerated or cleared in bulk without affecting manual or face tags. |
+| `'gps'` | `0` | [Reverse geocoding](../offline-reverse-geocoding.md) owns the derived place assignment. Manual assignments survive GPS changes. |
 
 #### Operational Provenance Rules
 
@@ -599,10 +608,10 @@ With Schema v8, Imagine enforces strict provenance rules to ensure automated AI 
 
 ### Adding a New Migration: Developer Checklist
 
-1. **Increment Version Constant**: Update `static constexpr int CurrentVersion = N;` in [`include/imagine/db/schema.hpp`](file:///C:/Users/slava/source/repos/imagine/include/imagine/db/schema.hpp#L10).
-2. **Declare Migration Method**: Add `static Status applyMigrationVN(Connection& conn);` under `private:` in [`include/imagine/db/schema.hpp`](file:///C:/Users/slava/source/repos/imagine/include/imagine/db/schema.hpp).
+1. **Increment Version Constant**: Update `static constexpr int CurrentVersion = N;` in [`include/imagine/db/schema.hpp`](../../include/imagine/db/schema.hpp).
+2. **Declare Migration Method**: Add `static Status applyMigrationVN(Connection& conn);` under `private:` in [`include/imagine/db/schema.hpp`](../../include/imagine/db/schema.hpp).
 3. **Implement Migration**:
-   - In [`src/db/schema.cpp`](file:///C:/Users/slava/source/repos/imagine/src/db/schema.cpp), wrap SQL in `Transaction tx(conn);`.
+   - In [`src/db/schema.cpp`](../../src/db/schema.cpp), wrap SQL in `Transaction tx(conn);`.
    - Execute DDL/DML statements.
    - Insert `INSERT INTO schema_version (version) VALUES (N);`.
    - Return `tx.commit()`.
@@ -615,8 +624,8 @@ With Schema v8, Imagine enforces strict provenance rules to ensure automated AI 
        current = N;
    }
    ```
-5. **Update C++ Structs & Accessors**: Update [`MediaItem`](file:///C:/Users/slava/source/repos/imagine/include/imagine/common/types.hpp#L135-L164), `extractMediaItem`, `insertMedia`, and `updateMedia` if new columns were added.
-6. **Add Unit Tests**: Add test cases to [`tests/db_test.cpp`](file:///C:/Users/slava/source/repos/imagine/tests/db_test.cpp) verifying migration from existing database state.
+5. **Update C++ Structs & Accessors**: Update [`MediaItem`](../../include/imagine/common/types.hpp), `extractMediaItem`, `insertMedia`, and `updateMedia` if new columns were added.
+6. **Add Unit Tests**: Add test cases to [`tests/db_test.cpp`](../../tests/db_test.cpp) verifying migration from existing database state.
 
 ---
 
@@ -643,15 +652,15 @@ flowchart TD
 
 ### Key Classes
 
-- [`Connection`](file:///C:/Users/slava/source/repos/imagine/include/imagine/db/connection.hpp#L66-L92): RAII wrapper around `sqlite3*`. Handles connection lifecycle, PRAGMA execution, and prepared statement compilation.
-- [`Statement`](file:///C:/Users/slava/source/repos/imagine/include/imagine/db/connection.hpp#L21-L64): RAII wrapper around `sqlite3_stmt*`. Handles 1-indexed typed parameter binding (`bind(int, int64_t)`, `bind(int, const std::string&)`, `bindOptional`) and 0-indexed column extraction (`getInt64`, `getString`, `getDouble`, `isNull`).
-- [`Transaction`](file:///C:/Users/slava/source/repos/imagine/include/imagine/db/connection.hpp#L94-L108): Automatic RAII transaction guard. Automatically rolls back via `ROLLBACK;` in destructor unless explicitly committed with `commit()`.
-- [`CatalogDb`](file:///C:/Users/slava/source/repos/imagine/include/imagine/db/catalog_db.hpp#L15-L86): High-level, thread-safe data access object encapsulating all CRUD operations, batch operations, timeline histogram queries, and stats generation.
-- [`QueryBuilder`](file:///C:/Users/slava/source/repos/imagine/include/imagine/core/query.hpp#L56-L99): Fluent query builder that dynamically constructs SQL `WHERE` and `ORDER BY` clauses and binds parameters to protect against SQL injection.
+- [`Connection`](../../include/imagine/db/connection.hpp): RAII wrapper around `sqlite3*`. Handles connection lifecycle, PRAGMA execution, and prepared statement compilation.
+- [`Statement`](../../include/imagine/db/connection.hpp): RAII wrapper around `sqlite3_stmt*`. Handles 1-indexed typed parameter binding (`bind(int, int64_t)`, `bind(int, const std::string&)`, `bindOptional`) and 0-indexed column extraction (`getInt64`, `getString`, `getDouble`, `isNull`).
+- [`Transaction`](../../include/imagine/db/connection.hpp): Automatic RAII transaction guard. Automatically rolls back via `ROLLBACK;` in destructor unless explicitly committed with `commit()`.
+- [`CatalogDb`](../../include/imagine/db/catalog_db.hpp): High-level, thread-safe data access object encapsulating all CRUD operations, batch operations, timeline histogram queries, and stats generation.
+- [`QueryBuilder`](../../include/imagine/core/query.hpp): Fluent query builder that dynamically constructs SQL `WHERE` and `ORDER BY` clauses and binds parameters to protect against SQL injection.
 
 ### Path Normalization & Portability (`makePathsRelative`)
 
-To ensure catalogs can be moved between directories or machines without breaking media links, [`CatalogDb::makePathsRelative`](file:///C:/Users/slava/source/repos/imagine/src/db/catalog_db.cpp#L1148-L1284):
+To ensure catalogs can be moved between directories or machines without breaking media links, [`CatalogDb::makePathsRelative`](../../src/db/catalog_db.cpp):
 1. Accepts root `photosDir` and `thumbsDir`.
 2. Computes canonical lexical relative paths using `std::filesystem::relative`.
 3. Normalizes all path separators to POSIX forward slashes (`/`).
@@ -661,7 +670,7 @@ To ensure catalogs can be moved between directories or machines without breaking
 
 ## 7. Verification & Automated Testing
 
-The database layer and its schema migrations are covered by unit tests in [`tests/db_test.cpp`](file:///C:/Users/slava/source/repos/imagine/tests/db_test.cpp).
+The database layer and its schema migrations are covered by unit tests in [`tests/db_test.cpp`](../../tests/db_test.cpp).
 
 ### Running Database Unit Tests
 

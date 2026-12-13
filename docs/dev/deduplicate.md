@@ -1,6 +1,28 @@
 # Deduplicate — Developer Documentation
 
-This document is the developer design reference for the planned **Deduplicate** feature in Imagine: exact byte-level duplicate detection plus CLIP visual near-duplicate detection, keeper ranking, metadata merge-before-delete, and a guided web review flow. It names only verified touchpoints; nothing described here is implemented yet.
+## Current implementation
+
+Duplicate review has four POST routes under `/api/media/duplicates/`. The [router](../../src/server/api_router.cpp) owns request validation and coordinates the passes. The [browser review](../../web/deduplicate.js) manages the selection, preview, confirmation and results.
+
+### Finding candidates
+
+1. **Scan** with `scan`. The [database](../../src/db/catalog_db.cpp) groups exact matches by nonempty content hash and file size. The router separates dismissed pairs before retaining groups of at least two. The [CLIP pass](../../src/clip/service.cpp) can additionally find visual matches while excluding retained exact members. Exact scanning works without CLIP.
+2. **Review** the suggested keeper. The [comparator](../../include/imagine/core/deduplicator.hpp) considers flag, pixel area, file size, metadata completeness, path penalties and finally lower media ID, in that order. A pre-1970 date counts as present. The user can change the keeper.
+3. **Dismiss** via `dismiss` to suppress pairs without deleting media. The `dismissals/reset` route clears that history. See [migration V9](database_schema.md).
+
+### Resolving a review
+
+The [dialog](../../web/index.html) initially enables metadata merging and leaves disk deletion unchecked. They are independent choices. The UI sends `keeper`, `remove`, `expected_hashes`, `merge_metadata` and `delete_from_disk` for each group to `resolve`. A disk request missing required hashes returns a group conflict and requires another scan.
+
+[Catalog::resolveDuplicateGroup](../../src/core/catalog.cpp) coordinates staging, verification, database writes and cleanup. When enabled, [mergeMediaMetadata](../../src/db/catalog_db.cpp) fills missing keeper values before removing source rows. An existing keeper rating or nonzero date wins. Review the [transaction sequence](architecture.md) before changing failure handling. A successful request can contain individual failures. Keep disk cleanup failures visible separately from catalog results.
+
+### Regression coverage
+
+Run the [server tests](../../tests/server_test.cpp) for scan flags and CLIP eviction and the [browser suite](../../tests/ui/test_deduplicate.py) for keeper changes, rescan failures, concurrent dismissals and partial resolution. See [testing](testing.md).
+
+## Historical design proposal
+
+The sections below preserve the original design and alternatives. They predate implementation. In particular, the proposed mandatory merge and API examples below are historical. Use the current behavior above and linked sources for implementation work.
 
 ---
 
