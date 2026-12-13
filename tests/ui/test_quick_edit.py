@@ -640,3 +640,106 @@ def test_vignette_preserves_transparent_and_partial_alpha(server, page: Page):
         return {before, after};
     }""")
     assert result['after'] == result['before']
+
+
+def test_perspective_rectifies_and_saves_copy(server, page: Page):
+    page.goto(server["url"])
+    page.locator(".photo-card", has_text="mountain.bmp").dblclick()
+    page.locator("#loupeQuickEditBtn").click()
+    tool = page.locator("#quickEditPerspectiveBtn")
+    expect(tool).to_be_enabled()
+    canvas = page.locator("#quickEditCanvas")
+    dimensions = lambda: canvas.evaluate("canvas => [canvas.width, canvas.height]")
+    original = dimensions()
+
+    def move_top_left():
+        tool.click()
+        handle = page.locator(".perspective-handle").first
+        box = handle.bounding_box()
+        x, y = box["x"] + box["width"] / 2 + 3, box["y"] + box["height"] / 2 + 3
+        page.mouse.move(x, y)
+        page.mouse.down()
+        page.mouse.move(x + 40, y + 20, steps=4)
+        page.mouse.up()
+
+    move_top_left()
+    overlay = page.locator("#perspectiveOverlay")
+    polygon = overlay.locator("polygon")
+    corners = polygon.get_attribute("points")
+    first = overlay.locator("button").first.bounding_box()
+    third = overlay.locator("button").nth(2).bounding_box()
+    page.mouse.move(first["x"] + first["width"] / 2, first["y"] + first["height"] / 2)
+    page.mouse.down()
+    page.mouse.move(third["x"] + third["width"] / 2, third["y"] + third["height"] / 2)
+    page.mouse.up()
+    assert polygon.get_attribute("points") == corners
+    page.locator("#modeCancelBtn").click()
+    assert dimensions() == original
+    expect(page.locator("#perspectiveOverlay")).to_be_hidden()
+
+    move_top_left()
+    expect(page.locator("#editorUndoBtn")).to_be_enabled()
+    page.keyboard.press("Control+z")
+    assert dimensions() == original
+    page.keyboard.press("Control+y")
+    corrected = dimensions()
+    assert corrected[0] < original[0]
+    page.keyboard.press("Control+z")
+
+    move_top_left()
+    page.locator("#quickEditRotateRightBtn").click()
+    expect(overlay).to_be_hidden()
+    assert dimensions() == corrected[::-1]
+    page.keyboard.press("Control+z")
+    assert dimensions() == corrected
+    page.keyboard.press("Control+y")
+    page.locator("#quickEditCropBtn").click()
+    page.locator("#cropAspectRatioSelect").select_option("1:1")
+    page.locator("#modeApplyBtn").click()
+    cropped = dimensions()
+    assert cropped[0] == cropped[1]
+
+    with page.expect_response(lambda response: "/edit?mode=copy" in response.url) as reply:
+        page.locator("#quickEditSaveCopyBtn").click()
+    assert reply.value.ok
+    item = reply.value.json()
+    assert [item["width"], item["height"]] == cropped
+    expect(page.locator("#loupeFileName")).to_contain_text("mountain.bmp")
+
+
+def test_perspective_pixel_mapping_and_alpha(server, page: Page):
+    page.goto(server["url"])
+    result = page.evaluate("""async () => {
+        const {rectifyPerspective} = await import('/quick-edit-perspective.js');
+        const source = document.createElement('canvas');
+        source.width = source.height = 100;
+        const ctx = source.getContext('2d');
+        for (const [x, y, color] of [
+            [0, 0, 'rgba(255,0,0,0.5)'], [50, 0, 'lime'],
+            [50, 50, 'blue'], [0, 50, 'yellow']
+        ]) {
+            ctx.fillStyle = color;
+            ctx.fillRect(x, y, 50, 50);
+        }
+        const output = rectifyPerspective(source, [[0.2, 0.1], [0.8, 0.1], [0.9, 0.9], [0.1, 0.9]]);
+        const target = output.getContext('2d');
+        const pixel = (x, y) => Array.from(target.getImageData(x, y, 1, 1).data);
+        return [output.width, output.height, pixel(0, 0), pixel(69, 0),
+                pixel(69, 80), pixel(0, 80)];
+    }""")
+    assert result == [70, 81, [255, 0, 0, 128], [0, 255, 0, 255],
+                      [0, 0, 255, 255], [255, 255, 0, 255]]
+
+
+def test_perspective_panorama_warp_stays_within_source_pixel_budget(server, page: Page):
+    page.goto(server["url"])
+    width, height = page.evaluate("""async () => {
+        const {rectifyPerspective} = await import('/quick-edit-perspective.js');
+        const source = document.createElement('canvas');
+        source.width = 2000;
+        source.height = 100;
+        const output = rectifyPerspective(source, [[0, 0], [0.5, 0], [1, 1], [0.5, 1]]);
+        return [output.width, output.height];
+    }""")
+    assert width * height <= 2000 * 100
+    assert 0.98 < width / height < 1.01

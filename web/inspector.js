@@ -30,6 +30,9 @@ let resizablePanelsAbortController = null;
 let resizablePanelsInitialized = false;
 let currentInspectorItem = null;
 let inlineEditingInitialized = false;
+let coverUpdatePending = false;
+
+const TAG_COVER_CATEGORIES = new Set(['people', 'places', 'events']);
 
 export function getActiveInspectorMediaId() {
   if (state.selectedIds.size === 0) return null;
@@ -64,7 +67,7 @@ export function patchInspectorRatingAndFlag(item) {
   }
 }
 
-export function updateInspectorAlbumActions(item = currentInspectorItem) {
+export function updateInspectorAlbumActions() {
   const activeAlbum = state.albums.find(album => album.id === state.activeAlbumId);
   const canRemoveFromAlbum = Boolean(
     activeAlbum &&
@@ -83,33 +86,80 @@ export function updateInspectorAlbumActions(item = currentInspectorItem) {
     dom.inspectorRemoveFromAlbumBtn.title = t('remove_from_album');
     dom.inspectorRemoveFromAlbumBtn.style.display = canRemoveFromAlbum ? 'block' : 'none';
   }
+}
 
-  if (!dom.inspectorSetAsCoverBtn) return;
-  const isCurrentCover = Boolean(
-    item &&
-    activeAlbum &&
-    Number(activeAlbum.cover_media_id) === Number(item.id)
-  );
-  const canSetCover = Boolean(
-    item &&
-    item.media_type === 'photo' &&
-    state.activeAlbumId &&
-    state.selectedIds.size === 1
-  );
+function getInspectorCoverTarget() {
+  const item = currentInspectorItem;
+  if (state.selectedIds.size !== 1 || item?.media_type !== 'photo' || !state.selectedIds.has(item.id)) {
+    return null;
+  }
+  if (state.activeAlbumId) {
+    const album = state.albums.find(album => album.id === state.activeAlbumId);
+    return {
+      collection: 'albums',
+      id: state.activeAlbumId,
+      mediaId: item.id,
+      isCurrentCover: album?.cover_media_id === item.id,
+    };
+  }
+  if (state.activeTagIds.size !== 1) return null;
+  const tag = state.tags.find(tag => tag.id === state.activeTagId);
+  if (
+    !tag || !TAG_COVER_CATEGORIES.has(tag.category.toLowerCase()) ||
+    !item.tags.some(itemTag => itemTag.id === tag.id)
+  ) {
+    return null;
+  }
+  return {
+    collection: 'tags',
+    id: tag.id,
+    mediaId: item.id,
+    isCurrentCover: tag.explicit_cover_media_id === item.id,
+  };
+}
+
+export function updateInspectorCoverAction() {
+  const button = dom.inspectorSetAsCoverBtn;
+  if (!button) return;
+
+  const target = getInspectorCoverTarget();
+  const section = target?.collection === 'tags' ? dom.inspectorTagsSection : dom.inspectorAlbumsSection;
+  if (section && button.parentElement !== section) section.appendChild(button);
+  const isCurrentCover = target?.isCurrentCover;
   const labelKey = isCurrentCover ? 'current_cover' : 'set_as_cover';
-  dom.inspectorSetAsCoverBtn.dataset.i18n = labelKey;
-  dom.inspectorSetAsCoverBtn.dataset.i18nTitle = labelKey;
-  dom.inspectorSetAsCoverBtn.textContent = t(labelKey);
-  dom.inspectorSetAsCoverBtn.title = t(labelKey);
-  dom.inspectorSetAsCoverBtn.style.display = canSetCover ? 'block' : 'none';
-  dom.inspectorSetAsCoverBtn.disabled = canSetCover && isCurrentCover;
+  button.dataset.i18n = labelKey;
+  button.dataset.i18nTitle = labelKey;
+  button.textContent = t(labelKey);
+  button.title = t(labelKey);
+  button.style.display = target ? 'block' : 'none';
+  button.disabled = coverUpdatePending || Boolean(isCurrentCover);
+}
+
+export async function setInspectorCover() {
+  const target = getInspectorCoverTarget();
+  if (!target || target.isCurrentCover || coverUpdatePending) return;
+
+  const isTag = target.collection === 'tags';
+  coverUpdatePending = true;
+  updateInspectorCoverAction();
+  try {
+    await api.post(`/api/${target.collection}/${target.id}/cover`, { media_id: target.mediaId });
+    await loadMetadata();
+    showToast(t(isTag ? 'tag_cover_updated' : 'album_cover_updated'), 'success');
+  } catch (err) {
+    showToast(`${t(isTag ? 'set_tag_cover_failed' : 'set_cover_failed')}: ${err.message}`, 'error');
+  } finally {
+    coverUpdatePending = false;
+    updateInspectorCoverAction();
+  }
 }
 
 export function renderInspectorContent(item) {
   if (!item) return;
   const isSameItem = currentInspectorItem && currentInspectorItem.id === item.id;
   currentInspectorItem = item;
-  updateInspectorAlbumActions(item);
+  updateInspectorAlbumActions();
+  updateInspectorCoverAction();
   if (!isSameItem) {
     closeAllInlineEditors();
   }
@@ -235,7 +285,8 @@ export async function updateInspector() {
   if (state.selectedIds.size === 0) {
     currentInspectorItem = null;
     window.dispatchEvent(new CustomEvent('imagine:inspectorMediaChanged', { detail: { mediaId: null, item: null } }));
-    updateInspectorAlbumActions(null);
+    updateInspectorAlbumActions();
+    updateInspectorCoverAction();
     closeAllInlineEditors();
     if (inspectorAbortController) {
       inspectorAbortController.abort();
@@ -260,6 +311,8 @@ export async function updateInspector() {
   // Render immediately from memory to eliminate lag
   if (item) {
     renderInspectorContent(item);
+  } else {
+    updateInspectorCoverAction();
   }
 
   const fetchId = ++currentInspectorFetchId;

@@ -6,6 +6,37 @@ import re
 from playwright.sync_api import Page, expect
 
 
+def test_inline_tag_edit(server, page: Page):
+    page.goto(server["url"])
+    page.locator('.tag-category-group[data-category="keyword"] .category-header').click()
+    tags = page.locator("#tagCategoryKeyword")
+    tag = tags.locator(".tag-item", has_text="Sunset")
+    editor = tags.locator(".tag-name-input")
+
+    tag.dblclick()
+    expect(editor).to_have_value("Sunset")
+    editor.fill("Discarded name")
+    editor.press("Escape")
+    expect(tag).to_be_visible()
+    expect(editor).to_have_count(0)
+
+    tag.dblclick()
+    editor.fill("  Evening sky  ")
+    editor.press("Enter")
+    renamed = tags.locator(".tag-item", has_text="Evening sky")
+    expect(renamed.locator(".count-badge")).to_have_text("2")
+
+    renamed.dblclick()
+    editor.fill("  ")
+    editor.press("Enter")
+    modal = page.locator("#deleteTagModal")
+    expect(modal).to_be_visible()
+    expect(modal).to_contain_text("Evening sky")
+    page.keyboard.press("Escape")
+    expect(modal).to_be_hidden()
+    expect(renamed).to_be_visible()
+
+
 def test_tag_category_accordion_toggle(server, page: Page):
     """Clicking category header collapses and expands the tag items list."""
     page.goto(server["url"])

@@ -21,6 +21,7 @@ const TIMELINE_TAG_FIELDS = new Map([
 
 let categoryActionHooks = {
   updateSidebarActive: () => {},
+  updateInspectorCoverAction: () => {},
   loadMedia: () => {},
   updateFilterLabel: () => {},
   openTagModal: () => {},
@@ -338,6 +339,7 @@ export function sortCategoryTags(tags, sortKey) {
 
 export function renderCategoryView(category) {
   if (!dom.categoryViewContainer || !dom.categoryCardsGrid) return;
+  categoryActionHooks.updateInspectorCoverAction();
 
   const cat = (category || state.activeTab || 'people').toLowerCase();
   const config = getCategoryConfig(cat);

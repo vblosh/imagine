@@ -324,6 +324,17 @@
   white-space: nowrap;
 }
 
+.tag-name-input {
+  flex: 1 1 auto;
+  min-width: 0;
+  padding: 0 3px;
+  border: 1px solid var(--accent-color);
+  border-radius: 3px;
+  background: var(--bg-input);
+  color: var(--text-primary);
+  font: inherit;
+}
+
 .tag-item:hover,
 .tag-item:focus-visible {
   background-color: #333333;

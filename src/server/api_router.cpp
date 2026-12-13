@@ -2977,6 +2977,52 @@ void ApiRouter::registerTagRoutes(httplib::Server& server) {
         }
     });
 
+    server.Post(R"(/api/tags/(\d+)/rename)", [this](const httplib::Request& req, httplib::Response& res) {
+        if (!checkAuth(req, res)) return;
+        auto tagId = parseMatchId<TagId>(req, 1, res, "tag ID");
+        if (!tagId) return;
+        const auto body = nlohmann::json::parse(req.body, nullptr, false);
+        if (!body.contains("name") || !body["name"].is_string()) {
+            sendError(res, "Missing or invalid name", 400);
+            return;
+        }
+        const auto name = body["name"].get<std::string>();
+        if (name.find_first_not_of(" \t\r\n\f\v") == std::string::npos || name.size() > kMaxNameLength) {
+            sendError(res, "Tag name is empty or too long", 400);
+            return;
+        }
+        const auto status = catalog_ ? catalog_->renameTag(*tagId, name) : db().renameTag(*tagId, name);
+        if (!status.isOk()) {
+            sendStatusError(res, status);
+            return;
+        }
+        sendJson(res, {{"status", "ok"}});
+    });
+
+    // POST /api/tags/:id/cover
+    server.Post(R"(/api/tags/(\d+)/cover)", [this](const httplib::Request& req, httplib::Response& res) {
+        if (!checkAuth(req, res)) return;
+        auto tagId = parseMatchId<TagId>(req, 1, res, "tag ID");
+        if (!tagId) return;
+        try {
+            const auto body = nlohmann::json::parse(req.body);
+            MediaId mediaId{};
+            if (!body.contains("media_id") || !parsePositiveMediaId(body["media_id"], mediaId)) {
+                sendError(res, "Missing or invalid media_id", 400);
+                return;
+            }
+
+            const Status status = catalog_ ? catalog_->setTagCover(*tagId, mediaId) : db().setTagCover(*tagId, mediaId);
+            if (!status.isOk()) {
+                sendStatusError(res, status);
+                return;
+            }
+            sendJson(res, {{"status", "ok"}, {"tag_id", *tagId}, {"media_id", mediaId}});
+        } catch (const std::exception& ex) {
+            sendError(res, std::string("Invalid JSON: ") + ex.what());
+        }
+    });
+
     // DELETE /api/tags/:id
     server.Delete(R"(/api/tags/(\d+))", [this](const httplib::Request& req, httplib::Response& res) {
         if (!checkAuth(req, res)) return;

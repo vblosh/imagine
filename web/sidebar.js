@@ -318,6 +318,63 @@ export function collapseFolders(save = true) {
   setCollapsed('folders', true, save);
 }
 
+function editTagName(row, tag) {
+  const label = row.querySelector('.tag-name');
+  if (!label) return;
+  const input = document.createElement('input');
+  input.type = 'text';
+  input.className = 'tag-name-input';
+  input.setAttribute('aria-label', tag.name);
+  input.value = tag.name;
+  label.replaceWith(input);
+  input.focus();
+  input.select();
+
+  let closed = false;
+  const closeEditor = () => {
+    if (closed) return;
+    closed = true;
+    if (input.isConnected) input.replaceWith(label);
+  };
+  input.addEventListener('blur', () => {
+    if (!input.readOnly) closeEditor();
+  });
+  input.addEventListener('keydown', async (event) => {
+    event.stopPropagation();
+    if (event.isComposing || !['Escape', 'Enter'].includes(event.key)) return;
+    event.preventDefault();
+    if (input.readOnly || event.repeat) return;
+
+    const name = input.value.trim();
+    if (event.key === 'Escape') {
+      closeEditor();
+      return;
+    }
+    if (!name) {
+      closeEditor();
+      actionHooks.openDeleteTagModal(tag);
+      return;
+    }
+    if (name === tag.name) {
+      closeEditor();
+      return;
+    }
+
+    input.readOnly = true;
+    try {
+      await api.post(`/api/tags/${tag.id}/rename`, { name });
+    } catch (error) {
+      input.readOnly = false;
+      if (document.activeElement !== input) closeEditor();
+      showToast(error.message, 'error');
+      return;
+    }
+    closeEditor();
+    await actionHooks.loadMetadata();
+    actionHooks.loadMedia();
+  });
+}
+
 export function renderSidebarTags() {
   const categories = {
     people: dom.tagCategoryPeople,
@@ -361,8 +418,23 @@ export function renderSidebarTags() {
       <span class="count-badge">${tag.media_count || 0}</span>
       <button class="delete-tag-btn" title="${escapeHtml(t('delete_tag_title'))}">&times;</button>
     `;
+      let clickTimer;
       li.addEventListener('click', (e) => {
-        handleSidebarItemClick('tag', tag.id, e);
+        if (e.target.closest('.tag-name-input') || e.detail > 1) return;
+        window.clearTimeout(clickTimer);
+        if (e.ctrlKey || e.metaKey || e.shiftKey || e.detail === 0) {
+          handleSidebarItemClick('tag', tag.id, e);
+          return;
+        }
+        clickTimer = window.setTimeout(() => {
+          if (li.isConnected) handleSidebarItemClick('tag', tag.id, e);
+        }, 350);
+      });
+      li.addEventListener('dblclick', (e) => {
+        if (e.target.closest('button, input')) return;
+        window.clearTimeout(clickTimer);
+        e.preventDefault();
+        editTagName(li, tag);
       });
 
       const delBtn = li.querySelector('.delete-tag-btn');

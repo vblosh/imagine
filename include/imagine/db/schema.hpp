@@ -7,7 +7,7 @@ namespace imagine::db {
 
 class Schema {
 public:
-    static constexpr int CurrentVersion = 9;
+    static constexpr int CurrentVersion = 10;
 
     static Status migrate(Connection& conn);
     static Result<int> getCurrentVersion(Connection& conn);
@@ -22,6 +22,7 @@ private:
     static Status applyMigrationV7(Connection& conn);
     static Status applyMigrationV8(Connection& conn);
     static Status applyMigrationV9(Connection& conn);
+    static Status applyMigrationV10(Connection& conn);
 };
 
 } // namespace imagine::db

@@ -82,7 +82,8 @@ To minimize server baseline memory usage, Imagine employs **lazy on-demand loadi
 - **Startup Probe**: On server boot, Imagine validates model directory presence, manifest metadata, and tokenizer tables without creating heavy ONNX Runtime sessions (~0 MB overhead).
 - **On-Demand Loading**: The ONNX model sessions (~300–600 MB) are loaded into RAM only when a semantic natural-language query executes or a photo indexing job runs.
 - **Idle Unload Watchdog**: Models automatically unload from RAM and reclaim process working set memory after a period of inactivity. This is configured via `IMAGINE_CLIP_IDLE_UNLOAD_SEC` (default: `30` seconds; set to `0` for immediate unload).
-- **Zero Overhead for Reverse Image Search**: "Find Similar" queries operate directly on precomputed SQLite vector embeddings in the in-memory index; ONNX model weights remain unloaded.
+- **Embedding Index**: The server loads the vector index on the first search or visual duplicate scan that needs it. Startup status counts indexed photos in SQLite.
+- **Reverse Image Search**: "Find Similar" uses precomputed embeddings without loading the ONNX model or restarting its idle timer. Once the service is idle, it trims the working set immediately if the model is already unloaded. If CLIP is loaded, its normal idle unload also trims the working set.
 
 ---
 

@@ -184,12 +184,7 @@ EventSuggestionGroup makeGroup(std::vector<MediaItem> photos) {
     group.places = tagNames(places);
     group.keywords = tagNames(keywords);
 
-    const auto events = commonTags(photos, "events");
-    if (!events.empty()) {
-        group.name_source = EventSuggestionNameSource::Event;
-        group.name_value = events.front().name;
-        group.existing_event_tag_id = events.front().id;
-    } else if (auto caption = majorityCaption(photos); caption.has_value()) {
+    if (auto caption = majorityCaption(photos); caption.has_value()) {
         group.name_source = EventSuggestionNameSource::Caption;
         group.name_value = std::move(*caption);
     } else if (!places.empty()) {
@@ -216,6 +211,10 @@ EventSuggestionResult EventSuggestionEngine::suggest(const std::vector<MediaItem
             result.skipped.push_back({item.id, "not_photo"});
         } else if (item.date_taken == 0) {
             result.skipped.push_back({item.id, "invalid_date"});
+        } else if (std::any_of(item.tags.begin(), item.tags.end(), [](const auto& tag) {
+            return categoryEquals(tag, "events");
+        })) {
+            result.skipped.push_back({item.id, "already_has_event"});
         } else {
             eligible.push_back(item);
         }
