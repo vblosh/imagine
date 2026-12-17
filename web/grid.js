@@ -457,7 +457,7 @@ export async function closeSemanticSearch() {
 }
 
 export function clearAllFilters(options = {}) {
-  const preserveSearch = options?.preserveSearch ?? Boolean(state.searchText);
+  const preserveSearch = options?.preserveSearch ?? false;
   if (preserveSearch) {
     state.semanticSearchSnapshot = null;
   } else {

@@ -259,6 +259,25 @@ def test_view_tabs_category_filtering(server, page: Page):
     expect(cards).to_have_count(6)
 
 
+def test_clear_filters_resets_search(server, page: Page):
+    page.goto(server["url"])
+    cards = page.locator(".photo-card")
+    expect(cards).to_have_count(6)
+    search = page.locator("#searchInput")
+    search.fill("mountain")
+    expect(cards).to_have_count(1)
+
+    clear = page.locator("#clearFiltersBtn")
+    clear.click()
+    expect(search).to_have_value("")
+    expect(clear).to_be_hidden()
+    expect(cards).to_have_count(6)
+
+    page.reload()
+    expect(cards).to_have_count(6)
+    expect(search).to_have_value("")
+
+
 def test_clear_filters_button(server, page: Page):
     """When a filter is active, clicking #clearFiltersBtn resets the filter."""
     page.goto(server["url"])
