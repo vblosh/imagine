@@ -1,3 +1,4 @@
+#include "../src/server/fallback_import_state.hpp"
 #include "imagine/metadata/media_reader.hpp"
 #include <gtest/gtest.h>
 #include "imagine/core/catalog.hpp"
@@ -4200,6 +4201,13 @@ TEST_F(ServerTest, ImportThreadManagedLifecycle) {
     ASSERT_TRUE(impRes);
     EXPECT_EQ(impRes->status, 200);
 
+    auto started = nlohmann::json::parse(impRes->body);
+    ASSERT_TRUE(started.contains("import_id"));
+    auto response = client.Get("/api/import/progress");
+    ASSERT_TRUE(response);
+    auto progress = nlohmann::json::parse(response->body);
+    EXPECT_EQ(progress.at("import_id"), started.at("import_id"));
+
     // Safe stop during / after import
     server_->stop();
     EXPECT_FALSE(server_->isRunning());
@@ -5891,4 +5899,15 @@ TEST_F(ServerTest, SemanticSearchFilterValidationAndPhotoOnlySemantics) {
         EXPECT_TRUE(j["items"].empty());
         EXPECT_TRUE(j["media_items"].empty());
     }
+}
+
+TEST(FallbackImportTest, FailureBeforeFirstCallbackCannotReusePreviousPhotos) {
+    imagine::server::FallbackImportState state;
+    state.progress.new_photo_ids = {42};
+    state.progress.imported_files = 1;
+    state.begin();
+    // The worker exits without publishing a single progress callback.
+    state.isImporting.store(false);
+    EXPECT_TRUE(state.progress.new_photo_ids.empty());
+    EXPECT_EQ(state.progress.imported_files.load(), 0);
 }

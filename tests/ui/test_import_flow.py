@@ -171,3 +171,21 @@ def test_import_polling_uses_recursive_timeout(empty_server, page: Page):
 
 
 
+
+def test_import_analysis_prompt(empty_server, page: Page):
+    page.goto(empty_server["url"])
+    page.route("**/api/*/status", lambda route: route.fulfill(json={
+        "ready": True, "built": True, "taxonomyReady": True, "indexedPhotos": 0
+    }))
+    page.locator("#importBtn").click()
+    page.locator("#importPathInput").fill(empty_server["env"]["import_dir"])
+    page.locator("#startImportBtn").click()
+    prompt = page.locator("#importAnalysis")
+    expect(prompt).to_be_visible(timeout=10000)
+    expect(prompt.locator("input:checked")).to_have_count(3)
+    prompt.locator("input[value=semantic]").uncheck()
+    expect(prompt.locator("input:checked")).to_have_count(1)
+    prompt.locator("input[value=smart-tags]").check()
+    expect(prompt.locator("input:checked")).to_have_count(3)
+    prompt.get_by_role("button", name="Skip").click()
+    expect(prompt).to_be_hidden()

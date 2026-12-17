@@ -1,3 +1,4 @@
+#include "fallback_import_state.hpp"
 #include "imagine/server/api_router.hpp"
 #include "imagine/server/mime_types.hpp"
 #include "imagine/core/catalog.hpp"
@@ -532,12 +533,6 @@ bool isWithinAllowedRoots(const std::filesystem::path& canonicalPath, std::strin
 }
 
 } // anonymous namespace
-
-struct ApiRouter::FallbackImportState {
-    std::mutex mutex;
-    ImportProgress progress;
-    std::atomic<bool> isImporting{false};
-};
 
 void ApiRouter::initFromEnvironment() {
     std::lock_guard<std::mutex> lock(configMutex_);
@@ -3377,6 +3372,7 @@ void ApiRouter::registerImportRoutes(httplib::Server& server) {
                 importThread_.join();
             }
 
+            ++importId_;
             isImporting_.store(true);
             if (catalog_) {
                 importThread_ = std::jthread([this, path, recursive](std::stop_token stopToken) {
@@ -3395,7 +3391,7 @@ void ApiRouter::registerImportRoutes(httplib::Server& server) {
                 });
             } else {
                 if (fallbackImportState_) {
-                    fallbackImportState_->isImporting.store(true);
+                    fallbackImportState_->begin();
                 }
                 cancelFallbackImport_.store(false);
 
@@ -3422,7 +3418,7 @@ void ApiRouter::registerImportRoutes(httplib::Server& server) {
                 });
             }
 
-            sendJson(res, {{"status", "started"}, {"path", path}});
+            sendJson(res, {{"status", "started"}, {"import_id", importId_}, {"path", path}});
         } catch (const std::exception& ex) {
             sendError(res, std::string("Invalid JSON: ") + ex.what());
         }
@@ -3442,17 +3438,22 @@ void ApiRouter::registerImportRoutes(httplib::Server& server) {
     // GET /api/import/progress
     server.Get("/api/import/progress", [this](const httplib::Request& req, httplib::Response& res) {
         try {
+            std::lock_guard lock(importThreadMutex_);
+            const bool running = isImporting_.load();
+            ImportProgress progress;
             if (catalog_) {
-                auto progress = catalog_->importer().currentProgress();
-                sendJson(res, progress);
-            } else {
-                if (fallbackImportState_) {
-                    std::lock_guard<std::mutex> lock(fallbackImportState_->mutex);
-                    sendJson(res, fallbackImportState_->progress);
-                } else {
-                    sendJson(res, ImportProgress{});
-                }
+                progress = catalog_->importer().currentProgress();
+            } else if (fallbackImportState_) {
+                std::lock_guard stateLock(fallbackImportState_->mutex);
+                progress = fallbackImportState_->progress;
             }
+            if (running) {
+                progress.is_running = true;
+                progress.new_photo_ids.clear();
+            }
+            nlohmann::json result = progress;
+            result["import_id"] = importId_;
+            sendJson(res, result);
         } catch (const std::exception& ex) {
             IMAGINE_LOG_ERROR("Error getting import progress: " + std::string(ex.what()));
             sendError(res, "Failed to get import progress", 500);

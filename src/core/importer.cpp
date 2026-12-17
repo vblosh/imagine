@@ -43,6 +43,7 @@ void to_json(nlohmann::json& j, const ImportProgress& p) {
         {"failed_files", p.failed_files.load()},
         {"cancelled_files", p.cancelled_files.load()},
         {"current_file", sanitizeUtf8(p.current_file)},
+        {"new_photo_ids", p.new_photo_ids},
         {"is_running", p.is_running}
     };
 }
@@ -685,6 +686,7 @@ Result<ImportProgress> Importer::importDirectory(
         std::lock_guard<std::mutex> lock(progress_mutex_);
         current_progress_.total_files = 0;
         current_progress_.processed_files = 0;
+        current_progress_.new_photo_ids.clear();
         current_progress_.imported_files = 0;
         current_progress_.skipped_files = 0;
         current_progress_.failed_files = 0;
@@ -803,6 +805,7 @@ Result<ImportProgress> Importer::importDirectory(
         std::lock_guard<std::mutex> lock(progress_mutex_);
         current_progress_.total_files = static_cast<int64_t>(files.size());
         current_progress_.processed_files = 0;
+        current_progress_.new_photo_ids.clear();
         current_progress_.imported_files = 0;
         current_progress_.skipped_files = 0;
         current_progress_.failed_files = 0;
@@ -848,6 +851,11 @@ Result<ImportProgress> Importer::importDirectory(
     std::mutex batchMutex;
     std::vector<PreparedFile> pendingFiles;
     std::vector<MediaId> newlyInsertedIds;
+    std::vector<MediaId> photoIds;
+    auto recordInsert = [&](const MediaItem& media) {
+        newlyInsertedIds.push_back(media.id);
+        if (media.media_type == "photo") photoIds.push_back(media.id);
+    };
     constexpr size_t kBatchSize = 64;
     pendingFiles.reserve(kBatchSize);
 
@@ -909,7 +917,7 @@ Result<ImportProgress> Importer::importDirectory(
             if (inserted.isOk()) {
                 result.persisted_count += inserted.value();
                 for (const auto& item : inserts) {
-                    newlyInsertedIds.push_back(item.id);
+                    recordInsert(item);
                     applyGpsPlaceTagsBestEffort(db_, item);
                 }
             } else {
@@ -919,7 +927,7 @@ Result<ImportProgress> Importer::importDirectory(
                     auto status = db_.insertMedia(item);
                     if (status.isOk()) {
                         ++result.persisted_count;
-                        newlyInsertedIds.push_back(item.id);
+                        recordInsert(item);
                         applyGpsPlaceTagsBestEffort(db_, item);
                     } else {
                         recordFailure(item.file_path, status.status());
@@ -1123,6 +1131,7 @@ Result<ImportProgress> Importer::importDirectory(
 
     {
         std::lock_guard<std::mutex> lock(progress_mutex_);
+        if (!cancelled_.load() && !retired_.load()) current_progress_.new_photo_ids = std::move(photoIds);
         current_progress_.is_running = false;
         current_progress_.current_file.clear();
     }
