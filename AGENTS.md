@@ -21,6 +21,26 @@ allowed only when the user explicitly requests an experiment.
 
 [Architecture](docs/dev/architecture.md) · [Schema](docs/dev/database_schema.md) · [Product](docs/dev/product-principles.md) · [Security](docs/dev/security.md) · [Design](docs/dev/design-system.md) · [Conventions](docs/dev/code-conventions.md)
 
+## Windows CUDA build
+
+Prefer CUDA when the GPU SDK is installed. Follow the
+[runtime guide](docs/face-analysis-runtime.md) for CUDA and cuDNN requirements.
+Extract [ONNX Runtime 1.30.0](https://github.com/microsoft/onnxruntime/releases/tag/v1.30.0)
+(`onnxruntime-win-x64-gpu_cuda12-1.30.0.zip`) into `C:\SDK`. Stop Imagine, then
+run from the repo root in Visual Studio Developer PowerShell (x64).
+
+```powershell
+$env:PATH = "C:\SDK\cuda12\bin;$env:PATH"
+cmake -S . -B build -G Ninja -DIMAGINE_ENABLE_FACE_ANALYSIS=ON `
+  -DORT_ROOT=C:/SDK/onnxruntime-win-x64-gpu_cuda12-1.30.0
+cmake --build build --target imagine imagine_tests
+Test-Path .\build\onnxruntime_providers_cuda.dll
+```
+
+Expect `True`. To verify GPU inference, set `$env:IMAGINE_FACE_DEVICE = 'cuda'`
+and `$env:IMAGINE_CLIP_DEVICE = 'cuda'` before launching Imagine in the same shell.
+Run a face scan and a semantic search on disposable data. Face mode `auto` allows CPU fallback.
+
 ## Before every handoff, including docs
 
 Run the full suite from the repo root in PowerShell. Report failures, skips and blockers separately.
