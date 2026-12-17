@@ -4,6 +4,14 @@ Local-first photo organizer. Preserve manual tags, face decisions and rejections
 Catalog removal and disk deletion require separate choices. Test only with disposable data.
 After a lost response, refresh before retrying. Report unknown and unattempted edits separately.
 
+## Test-driven development
+
+Use the [TDD skill](.agents/skills/test-driven-development/SKILL.md) before writing code.
+Write a test first and observe it fail for the intended reason before implementing.
+For a bug, reproduce it in a failing regression test first. Never delete, skip or weaken
+tests to get a pass. If a test seems wrong, stop and tell the user. Untested code is
+allowed only when the user explicitly requests an experiment.
+
 ## Reference implementations
 
 - [Catalog](src/core/catalog.cpp) — shared CLI/API logic, transactions and file recovery.
