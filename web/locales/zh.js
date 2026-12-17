@@ -807,6 +807,7 @@ export default {
     tag_name_required: '标签名称为必填项',
     toast_failed_create_album: '创建相册失败：{error}',
     toast_failed_add_to_album: '向相册添加照片失败：{error}',
+    import_path_required: '请输入文件夹路径。',
     toast_import_error: '导入错误：{error}',
     toast_failed_save_edits: '保存编辑失败：{error}',
     toast_failed_batch_tags: '附加标签失败：{error}',

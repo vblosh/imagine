@@ -807,6 +807,7 @@ export default {
     tag_name_required: 'Tag-Name ist erforderlich',
     toast_failed_create_album: 'Fehler beim Erstellen des Albums: {error}',
     toast_failed_add_to_album: 'Fehler beim Hinzufügen von Fotos zum Album: {error}',
+    import_path_required: 'Bitte geben Sie einen Verzeichnispfad an.',
     toast_import_error: 'Importfehler: {error}',
     toast_failed_save_edits: 'Fehler beim Speichern von Bearbeitungen: {error}',
     toast_failed_batch_tags: 'Fehler beim Anhängen des Tags: {error}',

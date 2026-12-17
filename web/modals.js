@@ -364,7 +364,28 @@ export async function pollImportProgress() {
   }
 }
 
+function showImportError(message) {
+  const dialog = document.getElementById('importErrorModal');
+  document.getElementById('importErrorMessage').textContent = message;
+  const close = () => {
+    hideModal(dialog);
+    if (dom.importModal.style.display === 'flex') dom.importPathInput.focus();
+  };
+  dialog.querySelectorAll('button, .modal-backdrop').forEach(el => { el.onclick = close; });
+  dialog.onkeydown = event => {
+    if (event.key === 'Escape') {
+      event.stopPropagation();
+      close();
+    }
+  };
+  showModal(dialog, dialog.querySelector('.btn-primary'));
+}
+
 export async function triggerImport(path, recursive) {
+  if (!path) {
+    showImportError(t('import_path_required'));
+    return;
+  }
   try {
     state.isImporting = true;
     if (dom.importProgressBox) dom.importProgressBox.style.display = 'flex';
@@ -384,8 +405,7 @@ export async function triggerImport(path, recursive) {
 
   } catch (err) {
     state.isImporting = false;
-    showToast(t('toast_import_error', { error: err.message }), 'error');
-    try { alert(`Import error: ${err.message}`); } catch (_) {}
+    showImportError(t('toast_import_error', { error: err.message }));
     if (dom.startImportBtn) dom.startImportBtn.disabled = false;
     if (dom.importProgressBox) dom.importProgressBox.style.display = 'none';
   }

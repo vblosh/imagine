@@ -807,6 +807,7 @@ export default {
     tag_name_required: 'Имя тега обязательно',
     toast_failed_create_album: 'Не удалось создать альбом: {error}',
     toast_failed_add_to_album: 'Не удалось добавить фотографии в альбом: {error}',
+    import_path_required: 'Укажите путь к папке.',
     toast_import_error: 'Ошибка импорта: {error}',
     toast_failed_save_edits: 'Ошибка при сохранении правок: {error}',
     toast_failed_batch_tags: 'Не удалось прикрепить тег: {error}',
