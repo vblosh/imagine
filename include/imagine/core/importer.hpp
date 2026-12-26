@@ -81,6 +81,7 @@ struct ImportProgress {
     ProgressValue failed_files{0};
     ProgressValue cancelled_files{0};
     std::string current_file;
+    std::vector<MediaId> new_photo_ids;
     bool is_running{false};
 
     ImportProgress() = default;

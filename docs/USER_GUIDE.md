@@ -783,7 +783,7 @@ Clears all AI-generated tags (`source = 'clip'`), along with `smart_tag_state` a
 Then navigate to `http://<your-server-ip>:8080` from any computer or tablet on your local network.
 
 ### Q: Does Imagine modify my original photo files?
-**A**: No. Imagine is strictly non-destructive. All ratings, tags, albums, and metadata edits are stored exclusively in the SQLite database (`catalog.db`) and thumbnail cache. Your original media files on disk are never altered.
+**A**: Ratings, tags and album changes stay in the catalog. Quick Edit saves a separate copy. Removing an item from the catalog leaves the original on disk by default. If you explicitly select disk deletion when removing media or resolving duplicates, Imagine also attempts to remove the source file. Check that option before confirming.
 
 ### Q: How do I back up my catalog?
 **A**: Simply back up your `catalog.db` file. Since thumbnails can always be re-generated from the original photos, `catalog.db` contains all your ratings, tags, album structures, and metadata history in a single portable file.

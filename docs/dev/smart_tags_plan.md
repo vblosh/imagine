@@ -1,6 +1,6 @@
 # Smart Tags — Local Zero-Shot Auto-Labeling: Implementation Plan
 
-> Status: Proposed  
+> Historical proposal. See [Smart Tags](../smart-tags.md) for the implemented workflow and [database schema](database_schema.md) for persistence.
 > Scope: Local AI feature for the Imagine photo organizer  
 > Last updated: 2026-10-20
 

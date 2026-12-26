@@ -488,14 +488,25 @@ imagine/
 
 ## Documentation
 
+### For contributors
+
+- [Architecture](docs/dev/architecture.md) covers ownership, concurrency and the path from browser action to persistent change.
+- [Product principles](docs/dev/product-principles.md) explains how to preserve originals, manual decisions and partial results.
+- [Security](docs/dev/security.md) documents network exposure, authentication and filesystem boundaries.
+- [Design system](docs/dev/design-system.md) describes visual roles, responsive layout and component checks.
+- [Code conventions](docs/dev/code-conventions.md) covers error handling, state, localization and feature integration.
+- [Testing](docs/dev/testing.md) explains local commands, fixtures and regression coverage.
+
+### User and feature guides
+
 - **[User Guide & Manual](docs/USER_GUIDE.md)**: Getting started, browsing, organizing, tagging, fullscreen loupe, inspector, CLI reference, and troubleshooting.
 - **[Face Analysis Runtime Guide](docs/face-analysis-runtime.md)**: ONNX Runtime setup, model preparation, CPU and CUDA execution providers, and idle memory management.
 - **[Face Analysis REST API](docs/face-analysis-api.md)**: Complete endpoint reference for face scan jobs, identity assignment, group review, and batch operations.
 - **[Face Analysis Reference Validation](docs/face-analysis-validation.md)**: Technical protocol for validating numerical parity against Python InsightFace 0.7.3.
 - **[Semantic AI Search Guide](docs/semantic-search.md)**: CLIP model installation, building the vector search index, natural language query examples, and visual similarity.
-- **[Deduplication Developer Guide](docs/dev/deduplicate.md)**: Two-pass duplicate detection architecture, keeper ranking heuristics, lossless metadata merge-before-delete, and REST API specification.
-- **[Database Schema Documentation](docs/dev/database_schema.md)**: Relational schema architecture, tables, indexes, and migrations (v1 to v8).
+- **[Deduplication Developer Guide](docs/dev/deduplicate.md)**: Two-pass duplicate detection architecture, keeper ranking heuristics, optional metadata merging, and review safeguards.
+- **[Database Schema Documentation](docs/dev/database_schema.md)**: Relational schema architecture, tables, indexes, and migrations (v1 to v10).
 - **[Smart Tags Guide](docs/smart-tags.md)**: Local zero-shot auto-labeling, taxonomy configuration, rejection memory, and REST API.
 - **[Offline Reverse Geocoding Guide](docs/offline-reverse-geocoding.md)**: Offline GPS-to-Places auto-tagging, GeoNames dataset discovery, lookup rules, and the backfill tool.
 - **[Map View & Geotagging Developer Guide](docs/dev/map_view.md)**: Leaflet map clustering, spatial queries, and reverse geocoding architecture.
-- **[UI Test Plan](docs/dev/ui_test_plan.md)**: Playwright test architecture, test matrix, and deterministic UI harness.
+- **[Historical UI Test Plan](docs/dev/ui_test_plan.md)**: Playwright test architecture, test matrix, and deterministic UI harness.

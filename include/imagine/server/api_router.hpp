@@ -25,6 +25,8 @@ class Catalog;
 
 namespace imagine::server {
 
+struct FallbackImportState;
+
 class ApiRouter {
 public:
     explicit ApiRouter(core::Catalog& catalog);
@@ -78,10 +80,10 @@ private:
     std::unique_ptr<clip::Service> clipService_;
 
     std::jthread importThread_;
+    uint64_t importId_{0};
     mutable std::mutex importThreadMutex_;
     std::atomic<bool> isImporting_{false};
     std::atomic<bool> cancelFallbackImport_{false};
-    struct FallbackImportState;
     std::unique_ptr<FallbackImportState> fallbackImportState_;
     mutable std::mutex configMutex_;
     std::string apiToken_;

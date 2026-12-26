@@ -28,7 +28,7 @@ def test_import_modal_open_close_cancel_and_backdrop(empty_server, page: Page):
 
 
 def test_import_validation_empty_path(empty_server, page: Page):
-    """Submitting empty directory path shows an alert dialog."""
+    """Empty paths show a styled error and return focus to the path field."""
     page.goto(empty_server["url"])
 
     dialog_message = []
@@ -41,9 +41,13 @@ def test_import_validation_empty_path(empty_server, page: Page):
     page.locator("#importPathInput").fill("")
     page.locator("#startImportBtn").click()
 
-    # Alert should have fired
-    assert len(dialog_message) == 1
-    assert "Please provide a directory path" in dialog_message[0]
+    error = page.locator('.modal[role="alertdialog"] .modal-dialog')
+    expect(error).to_be_visible()
+    expect(error).to_contain_text("Please provide a directory path")
+    assert dialog_message == []
+    page.keyboard.press("Escape")
+    expect(error).to_be_hidden()
+    expect(page.locator("#importPathInput")).to_be_focused()
     expect(page.locator("#importModal")).to_be_visible()
 
 
@@ -98,8 +102,13 @@ def test_import_invalid_directory_path(empty_server, page: Page):
     expect(page.locator("#importModal")).to_be_visible()
     expect(page.locator("#importProgressBox")).to_be_hidden()
 
-    assert len(dialog_messages) == 1
-    assert "Import error" in dialog_messages[0]
+    error = page.locator('.modal[role="alertdialog"] .modal-dialog')
+    expect(error).to_be_visible()
+    expect(error).to_contain_text("Import error")
+    assert dialog_messages == []
+    error.locator(".modal-footer .btn-primary").click()
+    expect(error).to_be_hidden()
+    expect(page.locator("#importPathInput")).to_have_value("/path/that/does/not/exist/for/import_test_xyz")
 
     # Close modal
     page.locator("#cancelImportBtn").click()
@@ -171,3 +180,21 @@ def test_import_polling_uses_recursive_timeout(empty_server, page: Page):
 
 
 
+
+def test_import_analysis_prompt(empty_server, page: Page):
+    page.goto(empty_server["url"])
+    page.route("**/api/*/status", lambda route: route.fulfill(json={
+        "ready": True, "built": True, "taxonomyReady": True, "indexedPhotos": 0
+    }))
+    page.locator("#importBtn").click()
+    page.locator("#importPathInput").fill(empty_server["env"]["import_dir"])
+    page.locator("#startImportBtn").click()
+    prompt = page.locator("#importAnalysis")
+    expect(prompt).to_be_visible(timeout=10000)
+    expect(prompt.locator("input:checked")).to_have_count(3)
+    prompt.locator("input[value=semantic]").uncheck()
+    expect(prompt.locator("input:checked")).to_have_count(1)
+    prompt.locator("input[value=smart-tags]").check()
+    expect(prompt.locator("input:checked")).to_have_count(3)
+    prompt.get_by_role("button", name="Skip").click()
+    expect(prompt).to_be_hidden()

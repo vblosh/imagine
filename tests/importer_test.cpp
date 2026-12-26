@@ -83,6 +83,8 @@ TEST_F(ImporterTest, ImportDirectoryAndSkipUnchanged) {
     auto res2 = importer.importDirectory(photosDir.string(), true, nullptr);
     ASSERT_TRUE(res2.isOk());
     auto prog2 = res2.value();
+    EXPECT_EQ(nlohmann::json(prog)["new_photo_ids"].size(), 2u);
+    EXPECT_EQ(nlohmann::json(prog2)["new_photo_ids"], nlohmann::json::array());
     EXPECT_EQ(prog2.total_files.load(), 2);
     EXPECT_EQ(prog2.imported_files.load(), 0);
     EXPECT_EQ(prog2.skipped_files.load(), 2);

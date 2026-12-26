@@ -1,6 +1,6 @@
 # Implementation Plan: Deterministic UI Tests for All Features
 
-This plan outlines the architecture, implementation strategy, and verification steps for creating a comprehensive, deterministic End-to-End (E2E) UI testing suite for the **IMAGINE Photo Organizer Web UI** covering all user-facing features.
+> Historical proposal. Use the [testing guide](testing.md) for current commands, fixtures and regression checks. The original plan below records design choices and proposed coverage.
 
 ---
 

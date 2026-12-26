@@ -1227,6 +1227,22 @@
     </div>
 
     <!-- Import Modal Dialog -->
+    <div class="modal" id="importAnalysis" style="display: none;" role="dialog" aria-modal="true" aria-labelledby="analysisTitle">
+      <div class="modal-dialog">
+        <div class="modal-header"><h3 id="analysisTitle"></h3></div>
+        <div class="modal-body" aria-live="polite">
+          <p><label><input type="checkbox" value="semantic"> <span data-i18n="semantic_index_title">Build Search Index</span></label><br><small></small></p>
+          <p><label><input type="checkbox" value="faces"> <span data-i18n="face_settings_title">Face Recognition</span></label><br><small></small></p>
+          <p><label><input type="checkbox" value="smart-tags"> <span data-i18n="generate_smart_tags">Generate Smart Tags</span></label><br><small></small></p>
+          <p data-i18n="import_analysis_dependency">Smart Tags requires the search index.</p>
+        </div>
+        <div class="modal-footer">
+          <button type="button" class="btn btn-secondary" id="analysisDismiss"></button>
+          <button type="button" class="btn btn-primary" id="analysisRun" data-i18n="import_analysis_run">Run selected</button>
+        </div>
+      </div>
+    </div>
+
     <div class="modal" id="importModal" style="display: none;" role="dialog" aria-modal="true" aria-labelledby="importModalTitle">
       <div class="modal-backdrop" id="importBackdrop"></div>
       <div class="modal-dialog">
@@ -1260,6 +1276,22 @@
         <div class="modal-footer">
           <button type="button" class="btn btn-secondary" id="cancelImportBtn" data-i18n="cancel">Cancel</button>
           <button type="button" class="btn btn-primary" id="startImportBtn" data-i18n="start_import">Start Import</button>
+        </div>
+      </div>
+    </div>
+
+    <div class="modal" id="importErrorModal" style="display: none;" role="alertdialog" aria-modal="true" aria-labelledby="importErrorTitle" aria-describedby="importErrorMessage">
+      <div class="modal-backdrop"></div>
+      <div class="modal-dialog">
+        <div class="modal-header">
+          <h3 id="importErrorTitle" data-i18n="import_folder">Import Folder</h3>
+          <button type="button" class="btn-icon-sm" title="Close" data-i18n-title="close_panel">&times;</button>
+        </div>
+        <div class="modal-body">
+          <p id="importErrorMessage" style="overflow-wrap: anywhere;"></p>
+        </div>
+        <div class="modal-footer">
+          <button type="button" class="btn btn-primary" data-i18n="close">Close</button>
         </div>
       </div>
     </div>

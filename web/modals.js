@@ -15,6 +15,7 @@ import {
   setApiToken,
   clearApiToken
 } from './api.js';
+import { availableTasks, configureChoices, importPhotos, runTasks, submitJob } from './import-analysis.js';
 import { state } from './state.js';
 import { dom, showToast } from './dom.js';
 import { loadMetadata, loadMedia, updateBatchBar, batchUpdateDates, expandTagCategory } from './media-grid.js';
@@ -24,6 +25,7 @@ import { checkSemanticStatus } from './semantic-status.js';
 import { refreshBulkFaceViews, refreshFaceStatus } from './face-analysis.js';
 import { clearBulkFaceIdentities, clearBulkGps, loadBulkNamedFaces } from './bulk-removal.js';
 
+let activeImportId;
 let modalLoupeDeleteHandler = null;
 export function setModalLoupeDeleteHandler(fn) {
   modalLoupeDeleteHandler = fn;
@@ -342,13 +344,16 @@ export async function pollImportProgress() {
         ? t('import_finished_empty')
         : t('import_completed_summary', { imported, skipped });
       if (dom.importStatusCounts) dom.importStatusCounts.textContent = summaryMsg;
-      if (dom.startImportBtn) dom.startImportBtn.disabled = false;
+      const photos = importPhotos(prog, activeImportId);
       setTimeout(() => {
+        if (state.isImporting) return;
+        if (dom.startImportBtn) dom.startImportBtn.disabled = false;
         hideModal(dom.importModal);
         if (dom.importProgressBox) dom.importProgressBox.style.display = 'none';
         loadMetadata();
         loadMedia();
         showToast(summaryMsg, 'success');
+        if (photos.length) offerAnalysis(photos);
       }, 1200);
     }
   } catch (pollErr) {
@@ -359,7 +364,28 @@ export async function pollImportProgress() {
   }
 }
 
+function showImportError(message) {
+  const dialog = document.getElementById('importErrorModal');
+  document.getElementById('importErrorMessage').textContent = message;
+  const close = () => {
+    hideModal(dialog);
+    if (dom.importModal.style.display === 'flex') dom.importPathInput.focus();
+  };
+  dialog.querySelectorAll('button, .modal-backdrop').forEach(el => { el.onclick = close; });
+  dialog.onkeydown = event => {
+    if (event.key === 'Escape') {
+      event.stopPropagation();
+      close();
+    }
+  };
+  showModal(dialog, dialog.querySelector('.btn-primary'));
+}
+
 export async function triggerImport(path, recursive) {
+  if (!path) {
+    showImportError(t('import_path_required'));
+    return;
+  }
   try {
     state.isImporting = true;
     if (dom.importProgressBox) dom.importProgressBox.style.display = 'flex';
@@ -367,7 +393,8 @@ export async function triggerImport(path, recursive) {
     if (dom.importStatusCounts) dom.importStatusCounts.textContent = 'Import started...';
     if (dom.startImportBtn) dom.startImportBtn.disabled = true;
 
-    await api.post('/api/import', { path, recursive });
+    const started = await api.post('/api/import', { path, recursive });
+    activeImportId = started.import_id;
 
     // Poll progress via recursive setTimeout
     if (state.importPollInterval) {
@@ -378,8 +405,7 @@ export async function triggerImport(path, recursive) {
 
   } catch (err) {
     state.isImporting = false;
-    showToast(t('toast_import_error', { error: err.message }), 'error');
-    try { alert(`Import error: ${err.message}`); } catch (_) {}
+    showImportError(t('toast_import_error', { error: err.message }));
     if (dom.startImportBtn) dom.startImportBtn.disabled = false;
     if (dom.importProgressBox) dom.importProgressBox.style.display = 'none';
   }
@@ -1592,3 +1618,93 @@ export async function submitBatchMove() {
 export { openDeduplicateModal, closeDeduplicateModal, isDeduplicateOpen } from './deduplicate.js';
 
 
+
+async function offerAnalysis(ids) {
+  const dialog = document.getElementById('importAnalysis');
+  const run = document.getElementById('analysisRun');
+  const dismiss = document.getElementById('analysisDismiss');
+  const inputs = Array.from(dialog.querySelectorAll('input'));
+  const tasks = inputs.map(input => input.value);
+  const notes = Object.fromEntries(inputs.map(input =>
+    [input.value, input.closest('p').querySelector('small')]));
+  const status = task => api.get('/api/' + task + '/status').catch(() => ({}));
+  const available = availableTasks(...await Promise.all(tasks.map(status)));
+  document.getElementById('analysisTitle').textContent = t('import_analysis_title', { count: ids.length });
+  configureChoices(inputs, available, run);
+  for (const task of tasks) {
+    notes[task].textContent = available[task] ? '' : t('import_analysis_unavailable');
+  }
+
+  const close = () => {
+    hideModal(dialog);
+    run.onclick = dismiss.onclick = dialog.onkeydown = null;
+  };
+  dismiss.textContent = t('import_analysis_skip');
+  dismiss.disabled = false;
+  dismiss.onclick = close;
+  dialog.onkeydown = event => {
+    if (event.key === 'Escape') {
+      event.stopPropagation();
+      dismiss.click();
+    }
+  };
+  run.hidden = false;
+  run.onclick = async () => {
+    const selected = inputs.filter(input => input.checked).map(input => input.value);
+    const controller = new AbortController();
+    run.disabled = true;
+    run.hidden = true;
+    inputs.forEach(input => { input.disabled = true; });
+    dismiss.textContent = t('cancel');
+    dismiss.onclick = () => {
+      dismiss.disabled = true;
+      controller.abort();
+    };
+    dismiss.focus();
+    for (const task of selected) notes[task].textContent = t('import_analysis_pending');
+    const prefixes = { semantic: 'semantic_job', faces: 'face_job', 'smart-tags': 'smart_tags_job' };
+    let faceOffset = 0;
+    let faceMessage = '';
+    await runTasks(ids, selected, async (task, batch) => {
+      if (controller.signal.aborted) return false;
+      const prefix = prefixes[task];
+      const key = prefix + (task === 'smart-tags' ? '_' : '_state_');
+      let latest;
+      const report = job => {
+        latest = job;
+        const range = task === 'faces' && ids.length > 1000
+          ? (faceOffset + 1) + '–' + (faceOffset + batch.length) + ' / ' + ids.length + ' · ' : '';
+        const counts = job.total ? ' ' + t(prefix + '_counts', job) : '';
+        notes[task].textContent = range + t(key + job.state) + counts;
+      };
+      report({ state: 'running' });
+      try {
+        const job = await submitJob(api, task, batch, controller.signal, report);
+        if (task === 'faces') {
+          faceOffset += batch.length;
+          if (job.state !== 'completed') faceMessage = t(key + job.state);
+          return job;
+        }
+        return job.state === 'completed' && !controller.signal.aborted;
+      } catch (error) {
+        await status(task);
+        const rejected = !latest.id && error.status >= 400 && error.status < 500;
+        notes[task].textContent = rejected
+          ? t(key + 'failed') + ' ' + error.message : t('import_analysis_unknown');
+        if (task === 'faces') {
+          faceMessage = notes.faces.textContent;
+          if (!rejected) return { ...latest, state: 'unknown' };
+        }
+        return false;
+      }
+    }, totals => {
+      notes.faces.textContent = [faceMessage, t('import_face_summary', totals)].filter(Boolean).join(' · ');
+    });
+    dismiss.disabled = false;
+    dismiss.textContent = t('close');
+    dismiss.onclick = close;
+    dismiss.focus();
+    await Promise.allSettled([checkSemanticStatus(), refreshFaceStatus({ autoOpen: false }), loadMetadata(), loadMedia()]);
+  };
+  showModal(dialog, dismiss);
+}
